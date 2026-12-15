@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fairway Legend Daily</title>
+<meta name="claude:search" content="A daily 16-bit pixel-art golf game in the style of Wordle, seen from behind the golfer: everyone plays the same generated hole each day, with one ranked attempt. Aim, pick a club and swing with a three-click power and accuracy meter, then putt on a sloping green shown with a slope grid. Finish to get a shareable emoji score card, a streak and a score spread.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0e3322;--deep:#0a2418;--ink:#f2f7ee;--soft:#b9d3c0;--acc:#ff4d3d;--gold:#ffd23f;--sky:#5ec8ff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Pixelify Sans",ui-monospace,monospace;overflow-x:clip;
+ background-image:radial-gradient(#ffffff0a 1px,transparent 1px);background-size:8px 8px;-webkit-tap-highlight-color:transparent}
+main{position:relative;max-width:700px;margin:0 auto;padding:8px 10px 14px;display:flex;flex-direction:column;gap:6px;min-height:100%}
+button{font:inherit;color:var(--ink);background:#1d5a3b;border:0;border-radius:0;min-height:44px;padding:6px 12px;cursor:pointer;
+ box-shadow:inset -3px -3px 0 #0003,inset 3px 3px 0 #fff2;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+button:hover{background:#246c47}
+button:focus-visible,summary:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.hud{display:flex;align-items:center;gap:8px;font-size:16px}
+.hud b{font-weight:700}
+.hud .sp{flex:1}
+.tag{font-size:13px;padding:2px 6px;background:#2d5a44;color:var(--soft)}
+.tag.rk{background:var(--acc);color:#fff}
+#h-menu{min-height:36px;padding:2px 10px;font-size:14px}
+.wind{display:flex;align-items:center;gap:4px}
+#h-arrow{width:18px;height:18px;display:inline-block;transition:transform .3s}
+.stage{position:relative;align-self:center;line-height:0;width:100%;display:flex;justify-content:center}
+#cv{display:block;width:min(100%,calc(62svh*320/224));height:auto;aspect-ratio:320/224;image-rendering:pixelated;
+ border:4px solid var(--deep);box-shadow:0 0 0 2px #2d6b49;touch-action:none;cursor:crosshair}
+#toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:#0a2418e6;color:var(--ink);line-height:1.3;
+ padding:6px 12px;font-size:15px;white-space:nowrap;max-width:94%;overflow:hidden;text-overflow:ellipsis;border:2px solid #2d6b49;pointer-events:none}
+.ctrl{display:flex;flex-direction:column;gap:6px;width:100%;max-width:520px;align-self:center}
+.row{display:flex;gap:6px;align-items:stretch}
+.info{justify-content:space-between;flex-wrap:wrap;column-gap:12px;font-size:15px;color:var(--soft)}
+.info b{color:var(--ink)}
+.club{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--deep);line-height:1.15;padding:2px 4px}
+.club small{color:var(--soft);font-size:13px}
+.row button{min-width:44px}
+#meter{width:100%;height:auto;aspect-ratio:9/1;image-rendering:pixelated;touch-action:none;cursor:pointer}
+#swing{min-height:56px;font-size:22px;font-weight:700;background:var(--acc);letter-spacing:.02em}
+#swing:hover{background:#ff6656}
+.overlay{position:absolute;inset:0;z-index:5;overflow:auto;padding:8px 12px 14px;background:var(--bg)}
+.card{max-width:420px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
+.kick{margin:0;color:var(--gold);font-weight:600}
+h1{margin:0;font-size:46px;line-height:1.05;font-weight:700}
+h2{margin:8px 0 0;font-size:20px}
+.facts{margin:0;font-size:18px;color:var(--soft)}
+.facts b{color:var(--ink)}
+.big{min-height:58px;font-size:22px;font-weight:700;background:var(--acc)}
+.big:hover{background:#ff6656}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.note{margin:0;font-size:14px;color:var(--soft)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(70px,1fr));gap:6px;margin:0}
+.stats div{background:var(--deep);padding:6px 8px}
+.stats dt{font-size:13px;color:var(--soft)}
+.stats dd{margin:0;font-size:26px;font-weight:700}
+.week{display:flex;gap:4px;align-items:flex-end}
+.week span{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:13px;color:var(--soft)}
+.week i{display:block;width:100%;height:var(--h);background:#2d5a44}
+.week .on{color:var(--ink);font-weight:700}.week .on i{background:var(--gold)}
+pre{margin:0;padding:12px;background:var(--deep);font:16px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;border-left:4px solid var(--gold)}
+.spread{display:flex;flex-direction:column;gap:4px}
+.bar{display:grid;grid-template-columns:8.5em minmax(0,1fr) 3em;align-items:center;gap:8px;font-size:14px}
+.bar i{display:block;height:16px;background:#3f7b30}
+.bar b{text-align:right;font-weight:600}
+.bar.me span,.bar.me b{color:var(--gold)}.bar.me i{background:var(--gold)}
+details{background:var(--deep);padding:8px 12px}
+summary{cursor:pointer;min-height:32px;font-weight:600}
+details ol{margin:6px 0 4px;padding-left:20px;font-size:15px}
+details li{margin-bottom:6px}
+.link{min-height:0;padding:0;background:none;box-shadow:none;color:var(--sky);text-decoration:underline;font-size:14px}
+.link:hover{background:none}
+[hidden]{display:none!important}
+h1 small{font-size:24px;color:var(--soft)}
+.wk{font-size:15px;color:var(--gold);font-weight:600;margin-left:6px}
+.week b{font-size:15px;color:var(--ink);min-height:1.3em}
+.pro{font-size:13px;background:var(--gold);color:#0a2418;padding:1px 6px;vertical-align:middle;margin-left:4px}
+.b18{display:flex;flex-direction:column;gap:8px;background:var(--deep);padding:10px 12px;border-left:4px solid var(--gold)}
+.b18 h2{margin:0}
+.fld{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--soft)}
+.fld input{font:16px "Pixelify Sans",monospace;color:var(--ink);background:#163f2b;border:2px solid #2d6b49;padding:8px 10px;min-height:44px}
+.fld input:focus-visible{outline:3px solid var(--gold);outline-offset:1px}
+.sc{width:100%;border-collapse:collapse;font-size:14px;table-layout:fixed}
+.sc th,.sc td{text-align:center;padding:4px 0;border:1px solid #2d6b49}
+.sc th{color:var(--soft);font-weight:600}
+.sc td:first-child,.sc th:first-child{width:3.6em;text-align:left;padding-left:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc tr.me td{font-weight:700}
+.sc .bd{color:#0a2418;background:#8fe36a}.sc .eg{color:#0a2418;background:var(--gold)}.sc .bg{background:#4a3a2a}.sc .db,.sc .x{background:#6b2a26}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <header class="hud">
+    <button id="h-menu" aria-label="Back to home">Menu</button>
+    <b id="h-hole">Fairway Legend</b>
+    <span id="h-mode" class="tag">Practice</span>
+    <span class="sp"></span>
+    <span id="h-stroke"></span>
+  </header>
+  <div class="stage">
+    <canvas id="cv" width="320" height="224" aria-label="Golf hole, seen from behind the golfer"></canvas>
+    <div id="toast" hidden></div>
+  </div>
+  <section class="ctrl">
+    <div class="row info"><span>Lie: <b id="i-lie">Tee</b></span><span id="i-dist"></span></div>
+    <div class="row">
+      <button id="a-left" aria-label="Aim left">◀</button>
+      <button id="c-prev" aria-label="Longer club">−</button>
+      <div class="club"><b id="c-name">Driver</b><small id="c-yd"></small></div>
+      <button id="c-next" aria-label="Shorter club">+</button>
+      <button id="a-right" aria-label="Aim right">▶</button>
+    </div>
+    <canvas id="meter" width="360" height="40" aria-label="Swing meter"></canvas>
+    <button id="swing">Swing</button>
+  </section>
+  <div id="ov" class="overlay" hidden></div>
+</main>
+<script>
+/*CORE*/
+</script>
+<script>
+/*UI*/
+</script>
+</body>
+</html>
