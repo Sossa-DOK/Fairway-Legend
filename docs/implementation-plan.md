@@ -51,7 +51,7 @@ Nine phases, each made of steps you can finish in an evening or a weekend. A pha
    - [ ] Ranked round asks for a ticket at the first tee and submits the replay at the end.
    - [ ] Spread and top 50 come from the server; bot spread stays as the offline fallback.
    - [ ] Streaks saved on the server against the device ID, local copy kept.
-   - [ ] Hole number from the UTC date instead of the local date (decided: UTC midnight is a hard cut-off); weekly card counts a missed day as +5.
+   - [ ] Send the time-zone offset with each ticket request (decided: the end of the player's local day is a hard cut-off); weekly card counts a missed day as +5.
    - Gate: play from two browsers and both appear on the same board.
 5. **Closed beta (2 weeks, Feb 2027).** Friends and family on danserver. Track day-2 and day-7 return.
    - Gate: day-7 return at or above the target you set before the beta (suggest 25%).
@@ -73,7 +73,7 @@ The server's job is small: hand out one ticket per player per day, re-score each
 | Method and path | Does |
 | --- | --- |
 | `POST /api/player` | Makes an anonymous player: device key plus nickname. Returns a player token. |
-| `POST /api/ticket` | Body: day N. Refuses a second ticket for that player and day. Only today's UTC day is accepted: the UTC date is a hard cut-off. Pro players also get day N−1 for the first 12 hours after UTC midnight. |
+| `POST /api/ticket` | Body: day N. Refuses a second ticket for that player and day. Only the player's own local day is accepted: the end of their local day is a hard cut-off. The client sends its time-zone offset, which the server stores and lets change at most once a week. Pro players also get day N−1 for the first 12 hours after their local midnight. |
 | `POST /api/round` | Body: ticket, `physics`, shot inputs per hole. Re-scores with `core.js`, stores the result, returns the verified score and rank. |
 | `GET /api/day/:n` | Score spread, top 50, player count. Cached for 30 seconds. |
 | `GET /api/week/:w` | Weekly board: total over the week's 7 days, relative to par. A missed day counts as +5. |
@@ -84,7 +84,7 @@ The server's job is small: hand out one ticket per player per day, re-score each
 
 **Ranking.** Strokes over both holes, then fewest penalties, then longest holed shot, then shared rank, as in the planning doc. The spread is a count of rounds per score relative to par, so it's one `GROUP BY`.
 
-**Streaks.** A day counts if the player submitted a verified round for UTC day N. The server keeps current and best streak per player and recomputes them from `rounds` if they ever disagree.
+**Streaks.** A day counts if the player submitted a verified round for their local day N. The server keeps current and best streak per player and recomputes them from `rounds` if they ever disagree.
 
 **Abuse limits.** One player token per device key, rate limits on `/api/player` and `/api/round`, nicknames filtered against a word list, inputs clamped to legal ranges before replay.
 
@@ -102,7 +102,7 @@ Sell Pro as a one-off unlock (suggest US$2.99), not a subscription. Each store r
 
 **Accounts.** Pro needs something to attach to that outlives a browser. Add email magic-link login on the own site, and use the CrazyGames and Steam IDs on those platforms. A short link code joins a device to an account, which also fixes lost streaks.
 
-**The paywall is soft on purpose.** Back 18 holes are past daily holes, and the client can generate them, so a determined player can always play them for free. What Pro buys, and what the server enforces, is the shared part: an extra 12 hours after UTC midnight to play yesterday's ranked holes, posting a verified Back 18 card, challenge boards with friends, and the full archive of past days. Don't spend effort hiding holes from the client.
+**The paywall is soft on purpose.** Back 18 holes are past daily holes, and the client can generate them, so a determined player can always play them for free. What Pro buys, and what the server enforces, is the shared part: an extra 12 hours after local midnight to play yesterday's ranked holes, posting a verified Back 18 card, challenge boards with friends, and the full archive of past days. Don't spend effort hiding holes from the client.
 
 **Steps.**
 
@@ -110,7 +110,7 @@ Sell Pro as a one-off unlock (suggest US$2.99), not a subscription. Each store r
 - [ ] Email magic-link login (one table of one-time tokens, a mail provider's free tier).
 - [ ] Stripe Checkout in test mode, webhook, and an unlock screen.
 - [ ] Server verifies Back 18 challenge cards and lists them on a challenge board.
-- [ ] Late-play extension: `/api/ticket` accepts day N−1 for Pro accounts until 12:00 UTC, and the board for day N−1 stays open until then.
+- [ ] Late-play extension: `/api/ticket` accepts day N−1 for Pro accounts until noon in their time zone, and the board for day N−1 stays open 12 hours longer.
 - [ ] Apply to CrazyGames for in-game purchases once the game has traffic there.
 
 ## Multiplayer
@@ -139,7 +139,7 @@ The biggest risk is the Godot port scoring a shot differently from `core.js`; th
 | Integer maths differ | The seed hash relies on `Math.imul` and `>>> 0` (32-bit); GDScript ints are 64-bit | Mask with `& 0xFFFFFFFF` after every multiply and xor; test the hash on 10,000 strings |
 | A physics or generator change rewrites history | Past holes, Back 18 cards and challenge codes stop matching | Hole bank (phase 2) freezes past days; bump `PHYS_VERSION`; server keeps every old `core-web-N.js` to re-score old rounds |
 | Mid-day client update | A player on the old version submits after the new one ships | Each day is pinned to the version it opened with; the server re-scores with that version |
-| Time zones | Days are cut at UTC midnight, but the web build picks the hole from the player's local date, so a Kiwi in the morning would get tomorrow's hole | Switch `holeNumberFor` in `core.js` to the UTC date (a `PHYS_VERSION` bump, since the day maps change), and show the countdown to UTC midnight in local time (1pm in NZ in summer). The server refuses any other day, except Pro's 12-hour extension |
+| Time zones | Each player's day runs local midnight to midnight, so day N is open somewhere for about 50 hours (UTC+14 to UTC−12), and a player could fake their time zone to get an early look or an extra go | Server checks the ticket's day against the player's stored offset, refuses anything outside that local day (Pro: plus 12 hours), and allows one offset change a week. A day's board closes when the last zone's day ends. Keep `holeNumberFor` on the local date, as it is now. |
 | Seeds are public | Anyone can generate tomorrow's hole and search for perfect shots offline | Hole bank served by the server at ticket time, with a secret salt added to seeds from launch; flag rounds with impossible accuracy or a very short play time for review |
 | Tampered inputs | Out-of-range power or aim gives superhuman shots | Clamp every input to the swing meter's legal range before replay; reject rounds over 10 strokes a hole |
 | New maths sneaks into `core.js` | Someone adds `Math.sin` or `Math.pow`, which can differ between browsers | CI lint step fails on any `Math.` call outside the allowed list |
