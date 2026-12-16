@@ -8,9 +8,11 @@ const AU = (() => {
   let musicName = null, musicTimer = 0, musicStep = 0, musicNext = 0;
   let ambOn = false, ambNodes = null, birdTimer = 0, windMph = 0;
 
+  // the context is only created from a user gesture (unlock), so browsers never block it
+  let gesture = false, wantMusic = null;
   function init() {
-    if (!AC) return false;
-    if (ac) { if (ac.state === 'suspended') ac.resume().catch(() => {}); return true; }
+    if (!AC || (!ac && !gesture)) return false;
+    if (ac) { if (ac.state === 'suspended' && gesture) ac.resume().catch(() => {}); return true; }
     try { ac = new AC(); } catch (e) { return false; }
     master = ac.createGain(); master.gain.value = 0.9;
     const comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4;
@@ -131,10 +133,12 @@ const AU = (() => {
     while (musicNext < ac.currentTime + 0.25) { scheduleStep(musicStep, musicNext); musicStep++; musicNext += e; }
   }
   function music(name) {
+    wantMusic = name;
     if (name && !vol.music) name = null;
     if (name === musicName) return;
     musicName = name; clearInterval(musicTimer);
     if (!name || !init()) { musicName = null; return; }
+    wantMusic = name;
     musicStep = 0; musicNext = ac.currentTime + 0.1;
     musicTimer = setInterval(pump, 60); pump();
   }
@@ -164,9 +168,10 @@ const AU = (() => {
 
   function setVolumes(v) {
     Object.assign(vol, v); applyVol();
-    if (!vol.music && musicName) music(null);
+    if (!vol.music && musicName) { const w = musicName; music(null); wantMusic = w; }
     if (!vol.amb && ambOn) ambience(false);
   }
   function suspend(yes) { if (!ac) return; try { yes ? ac.suspend() : ac.resume(); } catch (e) {} }
-  return { unlock: init, play, music, ambience, setVolumes, suspend, get musicName() { return musicName; }, get ready() { return !!ac && ac.state === 'running'; } };
+  function unlock() { gesture = true; const fresh = !ac; const ok = init(); if (ok && fresh && wantMusic && !musicName) music(wantMusic); return ok; }
+  return { unlock, play, music, ambience, setVolumes, suspend, get musicName() { return musicName; }, get ready() { return !!ac && ac.state === 'running'; } };
 })();

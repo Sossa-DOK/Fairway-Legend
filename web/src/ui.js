@@ -20,6 +20,117 @@ const applyAudio = () => AU.setVolumes(S.muted ? { sfx: 0, music: 0, amb: 0 } : 
 applyAudio();
 const buzz = ms => { if (S.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) {} };
 
+// ---------- optional online play (server/API.md) ----------
+// Off unless a server URL is set: ?server=https://… in the page address, or Settings.
+// With no server, or when it can't be reached, everything works offline as before.
+const NET = { on: false, status: 'Offline (no server set)', board: {}, week: null, health: null };
+{
+  const q = new URLSearchParams(location.search).get('server');
+  if (q !== null) { S.server = q.trim().replace(/\/+$/, ''); persist(); }
+  if (!S.server) S.server = '';
+}
+save.net = save.net || {};
+async function api(method, path, body) {
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 7000);
+  try {
+    const headers = { 'Content-Type': 'application/json', 'X-FL-TZ': String(-new Date().getTimezoneOffset()) };
+    if (save.net.token) headers.Authorization = 'Bearer ' + save.net.token;
+    const r = await fetch(S.server + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctrl.signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(j.message || 'HTTP ' + r.status); e.status = r.status; e.code = j.error; e.body = j; throw e; }
+    return j;
+  } finally { clearTimeout(tm); }
+}
+async function netInit() {
+  NET.on = false; NET.board = {}; NET.week = null;
+  if (!S.server) { NET.status = 'Offline (no server set)'; return; }
+  NET.status = 'Connecting…';
+  try {
+    NET.health = await api('GET', '/v1/health');
+    if (NET.health.physics !== FL.PHYS_VERSION) { NET.status = `Offline: the server runs physics ${NET.health.physics}, this game ${FL.PHYS_VERSION}`; return; }
+    if (save.net.server !== S.server) save.net = { server: S.server }; // a token only works on the server that made it
+    if (!save.net.token) {
+      const nm = (save.name || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
+      const p = await api('POST', '/v1/players', nm ? { name: nm } : {});
+      Object.assign(save.net, { playerId: p.playerId, token: p.token, name: p.name }); persist();
+    }
+    NET.on = true; NET.status = 'Online as ' + (save.net.name || 'Golfer');
+  } catch (e) {
+    if (e.status === 401) { save.net = { server: S.server }; persist(); }
+    NET.status = 'Offline: ' + (e.name === 'AbortError' ? 'the server did not answer' : e.message || 'cannot reach the server');
+  }
+}
+// ranked start: returns true to go on (online or not), or false if the round is already in
+async function netStart(n) {
+  if (!NET.on) return true;
+  try {
+    const t = await api('POST', `/v1/daily/${n}/start`);
+    save.ticket.id = t.ticketId;
+    const local = save.ticket.holes || [], count = hs => hs.reduce((a, h) => a + (h ? h.length : 0), 0);
+    if (t.progress && count(t.progress) > count(local)) save.ticket.holes = t.progress.map(h => h.slice()); // played further on another device
+    persist();
+    return true;
+  } catch (e) {
+    if (e.code === 'already_played') {
+      try { const me = await api('GET', `/v1/daily/${n}/me`); storeServerResult(n, me); save.ticket = null; persist(); return false; } catch (e2) {}
+    }
+    toast('Leaderboard unavailable (' + (e.code || e.message) + '). Playing offline.', 2600);
+    return true;
+  }
+}
+function storeServerResult(n, me) {
+  const prev = save.results[n];
+  save.results[n] = prev ? Object.assign(prev, { s: me.total, online: me }) : {
+    s: me.total, par: me.par, v: me.physics, online: me,
+    holes: me.holes.map(h => ({ n: h.n, slot: h.slot, par: h.par, s: h.score, holed: h.holed, pen: h.penalties, ends: [], shots: [], ok: true })),
+  };
+}
+function netProgress() {
+  if (!NET.on || !save.ticket || !save.ticket.id) return;
+  const n = save.ticket.n;
+  api('PUT', `/v1/daily/${n}/progress`, { ticketId: save.ticket.id, holes: save.ticket.holes }).catch(e => {
+    if (e.code === 'progress_mismatch' || e.code === 'progress_rewound') toast('The server has a different record of this round.', 2400);
+  });
+}
+async function netSubmit(n, ticketId) {
+  if (!NET.on || !ticketId) return;
+  const r = save.results[n];
+  try {
+    const me = await api('POST', `/v1/daily/${n}/submit`, { ticketId, physics: r.v, holes: resHoles(r).map(c => ({ slot: c.slot || 1, shots: c.shots })) });
+    storeServerResult(n, me);
+  } catch (e) {
+    if (e.code === 'already_played' && e.body && e.body.round) storeServerResult(n, e.body.round);
+    else { r.onlineError = e.code || e.message; persist(); if (screen === 'result') showResult(n); return; }
+  }
+  persist();
+  await netBoard(n);
+  if (screen === 'result') showResult(n);
+}
+async function netBoard(n) {
+  if (!NET.on) return;
+  try { NET.board[n] = await api('GET', `/v1/daily/${n}/leaderboard?limit=10`); } catch (e) {}
+}
+async function netWeek() {
+  if (!NET.on) return;
+  try { NET.week = await api('GET', `/v1/weekly/${TODAY}/leaderboard?limit=10`); } catch (e) {}
+}
+async function netBack18(tot) {
+  if (!NET.on) return null;
+  const holes = G.cards.map(c => ({ n: c.n, slot: c.slot, shots: c.shots }));
+  try {
+    if (G.challenge && G.challenge.code) return await api('POST', `/v1/back18/${G.challenge.code}/rounds`, { physics: FL.PHYS_VERSION, holes });
+    return await api('POST', '/v1/back18', { start: G.list[G.list.length - 1].n, physics: FL.PHYS_VERSION, holes });
+  } catch (e) { return { error: e.code || e.message }; }
+}
+function boardHtml(n) {
+  const b = NET.board[n];
+  if (!b || !b.entries || !b.entries.length) return '';
+  const me = b.me;
+  const rows = b.entries.map(e => `<li class="${e.you ? 'me' : ''}"><span>${e.rank}</span><span>${esc(e.name)}</span><b>${e.total} (${vp(e.toPar)})</b></li>`).join('');
+  const mine = me && !b.entries.some(e => e.you) ? `<li class="me"><span>${me.rank}</span><span>You</span><b>${me.total} (${vp(me.toPar)})</b></li>` : '';
+  return `<h2>Leaderboard <span class="wk">${b.players} ${b.players === 1 ? 'player' : 'players'}</span></h2><ol class="hist lb">${rows}${mine}</ol>`;
+}
+
 // ---------- state ----------
 let TODAY = FL.holeNumberFor(new Date());
 let G = null; // { n, ranked, h, st, art }
@@ -200,6 +311,13 @@ function holeTitle() {
 }
 function startRound(kind, list, ranked, extra) {
   if (ranked && save.results[list[0].n]) return showResult(list[0].n); // one ranked round a day
+  if (ranked && NET.on && !(extra && extra.netChecked)) {
+    const n = list[0].n;
+    if (!(save.ticket && save.ticket.n === n && save.ticket.v === FL.PHYS_VERSION && save.ticket.holes)) { save.ticket = { n, v: FL.PHYS_VERSION, holes: [], at: Date.now() }; persist(); }
+    showOverlay(`<div class="card"><p class="kick">${dayLabel(n)}</p><h1>Checking in…</h1><p class="note">Booking your ranked round on the leaderboard. If the server doesn't answer, you play offline.</p></div>`, 'wait');
+    netStart(n).then(go => { if (!go) return showResult(n); if (screen === 'wait') startRound(kind, list, ranked, Object.assign({}, extra, { netChecked: true })); });
+    return;
+  }
   G = Object.assign({ kind, ranked, list, idx: 0, cards: [] }, extra || {});
   paused = false; banner = null; confetti = [];
   AU.music(null);
@@ -238,7 +356,7 @@ function takeShot(power, e) {
   const from = { x: st.x, y: st.y, lie: st.lie };
   const shotView = addressView(st.x, st.y, aim, club === PUTTER);
   const res = FL.applyShot(h, st, shot, true);
-  if (G.ranked) { save.ticket.holes[G.idx] = st.shots.slice(); persist(); }
+  if (G.ranked) { save.ticket.holes[G.idx] = st.shots.slice(); persist(); netProgress(); }
   if (club === PUTTER) AU.play('putt'); else AU.play('hit', { q: Math.abs(e) / 100, wood: club <= 1 });
   buzz(club === PUTTER ? 15 : 35);
   mode = 'anim';
@@ -283,8 +401,10 @@ function finishRound() {
     const n = G.list[0].n;
     const holes = G.cards.map(c => Object.assign({}, c, { ok: FL.replayRound(c.n, c.shots, c.slot).strokes === c.s }));
     save.results[n] = { s: tot, par, holes, v: FL.PHYS_VERSION };
+    const tid = save.ticket && save.ticket.id;
     save.ticket = null; persist();
     showResult(n);
+    netSubmit(n, tid);
   } else if (G.kind === 'back18') showBack18End(tot, par);
   else showPracticeEnd(tot, par);
 }
@@ -468,6 +588,7 @@ function back18Screen() {
 }
 function statsScreen() {
   mode = 'home'; menuMode();
+  if (NET.on && !statsScreen.asked) { statsScreen.asked = true; netWeek().then(() => { if (screen === 'stats') statsScreen(); setTimeout(() => { statsScreen.asked = false; }, 30000); }); }
   const sk = streaks(), wk = week();
   const keys = Object.keys(save.results).map(Number).sort((a, b) => b - a);
   const buckets = [['−3 or better', d => d <= -3], ['−2', d => d === -2], ['−1', d => d === -1], ['Level', d => d === 0], ['+1', d => d === 1], ['+2', d => d === 2], ['+3 or worse', d => d >= 3]];
@@ -485,7 +606,7 @@ function statsScreen() {
       </dl>
       <h2>This week <span class="wk">${wk.played ? vp(wk.tot) + ' over ' + wk.played + (wk.played === 1 ? ' day' : ' days') : ''}</span></h2>
       <div class="week">${wk.days.map((d, i) => `<span class="${d.today ? 'on' : ''}" style="--h:${6 + i * 3}px"><i></i>${DAYS[i]}<b>${d.r ? vp(d.r.s - d.r.par) : d.future ? '' : '–'}</b></span>`).join('')}</div>
-      <p class="note">Holes get harder through the week. A shared weekly leaderboard comes with the server.</p>
+      ${NET.week && NET.week.entries && NET.week.entries.length ? `<h2>Weekly leaderboard <span class="wk">${NET.week.players} players</span></h2><ol class="hist lb">${NET.week.entries.map(e => `<li class="${e.you ? 'me' : ''}"><span>${e.rank}</span><span>${esc(e.name)}</span><b>${vp(e.score)}</b></li>`).join('')}</ol><p class="note">A missed day counts +${NET.week.missedDayPenalty}.</p>` : `<p class="note">Holes get harder through the week.${NET.on ? '' : ' A shared weekly leaderboard needs the online server.'}</p>`}
       <h2>Score spread</h2>
       ${keys.length ? `<div class="spread">${buckets.map(([name, fn], i) => `<div class="bar${last !== null && fn(last) ? ' me' : ''}"><span>${name}</span><i style="width:${Math.max(2, counts[i] / top * 100)}%"></i><b>${counts[i]}</b></div>`).join('')}</div>` : '<p class="note">Play a ranked round to start your record.</p>'}
       ${keys.length ? `<h2>Recent rounds</h2><ol class="hist">${keys.slice(0, 14).map(k => { const r = save.results[k]; return `<li><span>${dayLabel(k)}</span><span class="dim">${dateLabel(k)}</span><b>${r.s} (${vp(r.s - r.par)})</b></li>`; }).join('')}</ol>` : ''}
@@ -512,6 +633,11 @@ function settingsScreen(from) {
         ${tg('hint', 'Power hint', 'Blue tick on the meter for the distance')}
         ${tg('haptics', 'Vibration', 'Buzz on each swing click (Android)')}
       </div>
+      <h2>Online leaderboard</h2>
+      <p class="note">Leave this empty to play offline. With a server, ranked rounds are checked and ranked against everyone.</p>
+      <label class="fld">Server address <input id="srv" value="${esc(S.server)}" placeholder="https://…" inputmode="url" autocomplete="off" spellcheck="false"></label>
+      <button data-act="srv">Save and connect</button>
+      <p class="note" role="status">${esc(NET.status)}</p>
       <h2>Data</h2>
       <p class="note">Your results, streak and settings live in this browser only.</p>
       <button data-act="reset" class="${resetArmed ? 'danger' : ''}">${resetArmed ? 'Tap again to erase everything' : 'Reset stats and streak'}</button>
@@ -576,12 +702,15 @@ function resume() {
 function shareText(n, r) {
   const hs = resHoles(r), sk = streaks(), wk = week();
   const f = dayField(n), mine = hs.reduce((a, c) => a + capS(c), 0);
-  return `Fairway Legend #${n}  Par ${r.par}\n${vp(r.s - r.par)} (${r.s})  ·  Top ${fieldTop(f, mine)}% vs bots\n` +
+  const o = r.online, place = o && o.players >= 30 ? `Top ${o.topPercent}% of ${o.players}` : `Top ${fieldTop(f, mine)}% vs bots`;
+  return `Fairway Legend #${n}  Par ${r.par}\n${vp(r.s - r.par)} (${r.s})  ·  ${place}\n` +
     hs.map((c, i) => `${i + 1}  ${squares(c)}`).join('\n') + `\nStreak ${sk.cur}  ·  Week ${vp(wk.tot)}`;
 }
 function showResult(n) {
   const r = save.results[n], hs = resHoles(r), sk = streaks();
-  const f = hs.length === 2 ? dayField(n) : FL.getHole(n, 1).field;
+  const board = NET.board[n], real = board && board.players >= 30 && board.spread;
+  const f = real ? Object.entries(board.spread).flatMap(([t, c]) => Array(c).fill(Number(t))) : hs.length === 2 ? dayField(n) : FL.getHole(n, 1).field;
+  if (NET.on && r.online && !board && !showResult.asked) { showResult.asked = true; netBoard(n).then(() => { showResult.asked = false; if (screen === 'result') showResult(n); }); }
   const mine = hs.reduce((a, c) => a + capS(c), 0);
   const okAll = hs.every(c => c.ok);
   if (G) G.challenge = null;
@@ -594,9 +723,11 @@ function showResult(n) {
       <p class="facts">${r.s} strokes · ${hs.map((c, i) => `hole ${i + 1}: ${scoreName(c.s, c.par, c.holed).toLowerCase()}`).join(', ')}</p>
       <pre id="share">${shareText(n, r)}</pre>
       <button class="big" data-act="copy" autofocus>${navigator.share && matchMedia('(hover: none)').matches ? 'Share result' : 'Copy result'}</button>
-      <h2>Today's field</h2>
+      ${r.online ? `<p class="facts"><b>Rank ${r.online.rank} of ${r.online.players}</b> · top ${r.online.topPercent}% of real players</p>` : r.onlineError ? `<p class="note">Not on the leaderboard: ${esc(r.onlineError)}.</p>` : ''}
+      ${boardHtml(n)}
+      <h2>${real ? 'Score spread' : "Today's field"}</h2>
       <div class="spread">${spreadRows(f, r.par, mine)}</div>
-      <p class="note">The field is ${f.length} simulated golfers who play every hole before it goes live. Real players join it once the leaderboard server is built.</p>
+      <p class="note">${real ? `How all ${board.players} players scored today.` : `The field is ${f.length} simulated golfers who play every hole before it goes live.${NET.on ? ' Real scores replace it once 30 players are in.' : ''}`}</p>
       <dl class="stats">
         <div><dt>Streak</dt><dd>${sk.cur}</dd></div><div><dt>Best</dt><dd>${sk.best}</dd></div><div><dt>Week</dt><dd>${vp(week().tot)}</dd></div>
       </dl>
@@ -634,6 +765,11 @@ function showBack18End(tot, par) {
   const code = `FL18-${start}-${G.cards.map(c => c.holed ? c.s : 'X').join('.')}-${name}`;
   const ch = G.challenge;
   let verdict = '';
+  if (NET.on) netBack18(tot).then(res => {
+    const el = $('b18-online'); if (!el || !res) return;
+    if (res.error) { el.textContent = 'Online challenge not saved (' + res.error + '). The code above still works.'; return; }
+    if (res.code) { $('share').textContent = res.code + '\n' + code; el.textContent = 'Share either code. The B18 code also shows everyone who took the challenge.'; }
+  });
   if (ch) { const theirs = ch.cards.reduce((a, v) => a + (v === 'X' ? FL.MAX_STROKES + 1 : v), 0); verdict = tot < theirs ? `You beat ${esc(ch.name)} by ${theirs - tot}.` : tot > theirs ? `${esc(ch.name)} wins by ${tot - theirs}.` : `All square with ${esc(ch.name)}.`; }
   showOverlay(`
     <div class="card result">
@@ -645,6 +781,7 @@ function showBack18End(tot, par) {
       <p class="note">Send this code. They enter it under The Back 18 and play the same holes against your card.</p>
       <pre id="share">${esc(code)}</pre>
       <button class="big" data-act="copy" autofocus>Copy challenge code</button>
+      <p class="note" id="b18-online" role="status">${NET.on ? 'Posting your card to the server…' : ''}</p>
       <div class="two"><button data-act="b18">Play the Back 18 again</button><button data-act="home">Menu</button></div>
     </div>`, 'result');
 }
@@ -658,7 +795,11 @@ function parseCode(s) {
 $('ov').addEventListener('click', ev => {
   const b = ev.target.closest('button[data-act],button[data-tog]'); if (!b || b.disabled) return;
   AU.unlock();
-  const nm = $('nm'); if (nm) { save.name = nm.value.trim().slice(0, 12); persist(); }
+  const nm = $('nm'); if (nm) {
+    save.name = nm.value.trim().slice(0, 12); persist();
+    const clean = save.name.replace(/[^A-Za-z0-9]/g, '');
+    if (NET.on && clean && clean !== save.net.name) api('PATCH', '/v1/players/me', { name: clean }).then(p => { save.net.name = p.name; persist(); }, () => {});
+  }
   if (b.dataset.tog) {
     const k = b.dataset.tog; S[k] = !S[k]; persist(); applyAudio(); syncMute();
     if (k === 'muted' && !S.muted) AU.music(paused ? null : 'title');
@@ -683,7 +824,17 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'b18s') back18Screen();
   else if (a === 'b18') startRound('back18', back18List(TODAY - 1), false);
   else if (a === 'code') {
-    const c = parseCode($('code').value);
+    const raw = $('code').value.trim();
+    if (/^B18-/i.test(raw)) {
+      if (!NET.on) { $('code-msg').textContent = 'B18 codes need the online server. Ask your friend for their FL18 code.'; AU.play('error'); return; }
+      $('code-msg').textContent = 'Looking up the challenge…';
+      api('GET', '/v1/back18/' + encodeURIComponent(raw)).then(ch => {
+        const owner = ch.entries.find(e => e.owner) || ch.entries[0];
+        startRound('back18', back18List(ch.start), false, { challenge: { start: ch.start, code: ch.code, name: owner ? owner.name : ch.owner, cards: owner ? owner.holes.map(v => v > FL.MAX_STROKES ? 'X' : v) : [] } });
+      }, e => { const m = $('code-msg'); if (m) m.textContent = e.code === 'no_challenge' || e.status === 404 ? 'No challenge has that code.' : 'Could not reach the server.'; AU.play('error'); });
+      return;
+    }
+    const c = parseCode(raw);
     if (!c) { $('code-msg').textContent = 'That code doesn\'t look right. It starts with FL18- and has 18 scores.'; AU.play('error'); return; }
     startRound('back18', back18List(c.start), false, { challenge: c });
   }
@@ -699,6 +850,7 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'restart') { paused = false; loadHole(G.idx); }
   else if (a === 'quit') { paused = false; home(); }
   else if (a === 'home') home();
+  else if (a === 'srv') { S.server = $('srv').value.trim().replace(/\/+$/, ''); persist(); NET.status = 'Connecting…'; settingsScreen(); netInit().then(() => { if (screen === 'settings') settingsScreen(); }); }
   else if (a === 'reset') {
     if (!resetArmed) { resetArmed = true; settingsScreen(); return; }
     resetArmed = false; save.results = {}; save.ticket = null; save.seenHelp = true; persist(); AU.play('back'); settingsScreen();
@@ -1091,7 +1243,12 @@ function shotSounds(b) {
   }
   a.lastZ = b.z;
 }
+let loopErr = 0;
 function loop(now) {
+  try { frame(now); } catch (e) { if (loopErr++ < 3) console.error(e); }
+  requestAnimationFrame(loop);
+}
+function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
   tickMeter(now);
   if (G) {
@@ -1100,7 +1257,7 @@ function loop(now) {
     else if (intro && mode === 'play') {
       intro.t += dt / 3;
       view = flyView(G.h, intro.t * 1.15);
-      if (intro.t >= 1) { intro = null; view = null; }
+      if (intro.t >= 1) { intro = null; view = null; banner = { text: 'HOLE ' + (G.idx + 1), sub: 'PAR ' + G.h.par + ' · ' + G.h.len + ' YDS', t: now, ms: 1400 }; }
       hud();
     }
     else if (anim) {
@@ -1126,7 +1283,6 @@ function loop(now) {
   }
   if (mode === 'play' || meter.phase !== 'idle') drawMeter();
   if (now - cdLast > 500) { cdLast = now; for (const c of document.querySelectorAll('#ov .cd')) c.textContent = countdown(); if (mode === 'home' && FL.holeNumberFor(new Date()) !== TODAY && screen === 'home') home(); }
-  requestAnimationFrame(loop);
 }
 
 // ---------- input ----------
@@ -1199,6 +1355,7 @@ for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => AU.unloc
 
 cx.imageSmoothingEnabled = false;
 titleScreen();
+netInit();
 requestAnimationFrame(loop);
 window.__FLD = { get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; } };
 }

@@ -9,9 +9,10 @@ It is one HTML page with no dependencies.
 | Path | What it is |
 | --- | --- |
 | `src/core.js` | Hole generator, ball physics, bot golfer and replay. Runs in the browser and in Node. |
-| `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, screens. |
+| `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
+| `src/audio.js` | Sound effects, chiptune menu music and course ambience, all synthesised with Web Audio (no sound files). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |
-| `src/build.py` | Builds `index.html` from the three files above. |
+| `src/build.py` | Builds `index.html` from the files above. |
 | `index.html` | The built game. Open it in a browser. |
 | `tools/verify-replay.js` | Re-simulates a round from its replay data, as a server would. |
 | `tools/check-determinism.js` | Prints a fingerprint of holes, bot fields and shots. Compare it across machines. |
@@ -24,6 +25,27 @@ open web/index.html               # or any browser
 node web/tools/verify-replay.js replay.json
 node web/tools/check-determinism.js
 ```
+
+## Screens and controls
+
+Title → how-to-play (first visit only) → menu. The menu has the ranked round, Practice (yesterday,
+today after your ranked round, and an archive of the last year), The Back 18, Stats, How to play and
+Settings. Menu or Esc pauses a hole. Leaving the tab pauses too.
+
+Settings: mute, effects / music / ambience volume, hole flyover, power hint, vibration, the online
+server address, and a reset. They are stored in `fld.v1` under `settings`.
+
+Phones: upright, the controls sit at the bottom near your thumbs; sideways, the view is on the left and
+the controls on the right.
+
+## Online play (optional)
+
+Off by default. Set a server address in Settings, or open the page with `?server=https://your-server`.
+The game then registers a player, books the ranked round at the first tee (`POST /v1/daily/:day/start`,
+with the player's UTC offset in an `X-FL-TZ` header), sends progress after each shot, submits the
+replay at the end, and shows the rank and the day's leaderboard. Stats shows the weekly board, and the
+Back 18 posts a `B18-` challenge code. If the server is missing, unreachable or on a different physics
+version, the game plays offline exactly as before. See `server/API.md`.
 
 ## Determinism rules (keep replay verification working)
 
@@ -50,6 +72,6 @@ version, and `verify-replay.js` refuses a mismatch.
 
 ## Not built yet
 
-- Server: tickets, the replay check, the shared daily and weekly leaderboards, friends leagues.
+- Friends leagues.
 - Accounts and payments (the Back 18 is marked Pro but is free for now).
 - Streaks and results live in the browser's localStorage (`fld.v1`).

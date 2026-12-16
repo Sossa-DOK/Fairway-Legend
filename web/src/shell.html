@@ -95,6 +95,7 @@ body{overscroll-behavior:none}
 main{min-height:100svh;padding-top:max(8px,env(safe-area-inset-top));padding-bottom:max(14px,env(safe-area-inset-bottom));padding-left:max(10px,env(safe-area-inset-left));padding-right:max(10px,env(safe-area-inset-right))}
 #h-snd{min-height:36px;min-width:40px;padding:2px 8px;font-size:16px}
 #h-hole{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#h-stroke,#h-mode{white-space:nowrap}
 .center{text-align:center}.dim{opacity:.75}
 .title{padding-top:10px}
 .menu{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -128,6 +129,7 @@ button:disabled{opacity:.4;cursor:default}
 .hist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
 .hist li{display:grid;grid-template-columns:5.5em 1fr auto;gap:8px;background:var(--deep);padding:4px 8px;font-size:14px}
 .hist b{color:var(--gold)}
+.lb li{grid-template-columns:2em 1fr auto}.lb li.me{outline:2px solid var(--gold)}
 /* phones held upright: controls sit low, near the thumbs */
 @media (orientation:portrait) and (max-width:600px){
  .ctrl{margin-top:auto;gap:8px}
