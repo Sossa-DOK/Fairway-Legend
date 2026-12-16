@@ -419,6 +419,7 @@ function loadHole(i) {
   if (!intro) banner = { text: G.warmup ? 'WARM-UP' : 'HOLE ' + (i + 1), sub: 'PAR ' + h.par + ' · ' + h.len + ' YDS', t: performance.now(), ms: 1600 };
 }
 function cardOf(h, st) { return { n: h.n, slot: h.slot, par: h.par, s: st.strokes, holed: st.holed, pen: st.pen, hd: Math.round(st.holedDist * 10) / 10, ends: st.ends.slice(), shots: st.shots.slice() }; }
+const LIE_SND = { [T.TEE]: 'tee', [T.ROUGH]: 'rough', [T.TREES]: 'rough', [T.SAND]: 'sand' };
 function takeShot(power, e) {
   const shot = { c: club, a: FL.wrapA(aim), p: power, e };
   if (club !== PUTTER) { if (strike.x) shot.sx = strike.x; if (strike.y) shot.sy = strike.y; }
@@ -427,15 +428,18 @@ function takeShot(power, e) {
   const shotView = addressView(st.x, st.y, aim, club === PUTTER);
   const res = FL.applyShot(h, st, shot, true);
   if (G.ranked) { save.ticket.holes[G.idx] = st.shots.slice(); persist(); netProgress(); }
-  if (club === PUTTER) AU.play('putt'); else AU.play('hit', { q: Math.abs(e) / 100, wood: club <= 1 });
+  // the strike sound follows the club, the lie, how far off the timing was (with the overswing pull) and the striking point
+  const cue = club === PUTTER ? { p: power } : { c: club, q: Math.abs(FL.strikeError({ p: power, e })) / 100, sx: shot.sx || 0, sy: shot.sy || 0, p: power, lie: LIE_SND[from.lie] || 'fair' };
+  AU.play(club === PUTTER ? 'putt' : 'hit', cue);
   buzz(club === PUTTER ? 15 : 35);
   mode = 'anim';
-  anim = { res, i: 0, speed: club === PUTTER ? 1 : 2, from, view: shotView, trail: [], putt: club === PUTTER, aim, lastZ: 0, rustled: false };
+  anim = { res, i: 0, speed: club === PUTTER ? 1 : 2, from, view: shotView, trail: [], putt: club === PUTTER, aim, lastZ: 0, rustled: false, cue };
   follow = 0.001; hold = 0;
   drawMeter();
 }
 function endAnim() {
-  const { res } = anim, wasPutt = anim.putt; anim = null;
+  const { res } = anim, wasPutt = anim.putt, fromD = distTo(anim.from, G.h); anim = null;
+  AU.roll(0);
   const { h, st } = G;
   const d = distTo(st, h);
   const now = performance.now();
@@ -450,7 +454,7 @@ function endAnim() {
   }
   else if (res.out === 'water') { toast('Splash. One-stroke penalty, dropped by the water.', 2600); AU.play('groan', null, 0.1); banner = { text: 'WATER HAZARD', sub: '+1 STROKE', t: now, ms: 1500 }; }
   else if (res.out === 'ob') { toast('Out of bounds. Stroke and distance.', 2600); AU.play('groan'); banner = { text: 'OUT OF BOUNDS', sub: '+1 STROKE', t: now, ms: 1500 }; }
-  else if (res.lie === T.GREEN) toast('On the green, ' + yd(d) + ' to go');
+  else if (res.lie === T.GREEN) { toast('On the green, ' + yd(d) + ' to go'); if (wasPutt && d < 0.7 && fromD > 2.5) AU.play('ooh', null, 0.05); }
   else toast(LIE_NAME[res.lie] + ', ' + yd(d) + ' to go');
   if (!wasPutt && res.out === 'stop' && res.lie === T.SAND) banner = { text: 'BUNKER', t: now, ms: 1100 };
   if (!st.done && !wasPutt && res.out === 'stop' && res.lie === T.GREEN) banner = { text: 'ON THE GREEN', t: now, ms: 1200 };
@@ -772,10 +776,10 @@ function statsScreen() {
     </div>`, 'stats');
 }
 let settingsFrom = 'home', resetArmed = false;
+const sl = (key, label) => `<label><span>${label}</span><input type="range" min="0" max="10" step="1" value="${Math.round(S[key] * 10)}" data-set="${key}" aria-label="${label} volume"><output>${Math.round(S[key] * 10)}</output></label>`;
 function settingsScreen(from) {
   if (from) settingsFrom = from;
   if (!paused) { mode = 'home'; menuMode(); }
-  const sl = (key, label) => `<label><span>${label}</span><input type="range" min="0" max="10" step="1" value="${Math.round(S[key] * 10)}" data-set="${key}" aria-label="${label} volume"><output>${Math.round(S[key] * 10)}</output></label>`;
   const tg = (key, label, hint) => `<div class="tog"><span>${label}<small>${hint}</small></span><button data-tog="${key}" aria-pressed="${!!S[key]}">${S[key] ? 'On' : 'Off'}</button></div>`;
   showOverlay(`
     <div class="card">
@@ -854,6 +858,7 @@ function pauseScreen() {
       <h1>Paused</h1>
       <p class="facts">Shot ${G.st.strokes + 1} · ${yd(distTo(G.st, G.h))} to the pin${G.cards.length ? ' · ' + vp(G.cards.reduce((a, c) => a + c.s - c.par, 0)) + ' before this hole' : ''}</p>
       <button class="big" data-act="resume" autofocus>Resume</button>
+      <div class="set vol">${sl('sfx', 'Effects')}${sl('music', 'Music')}</div>
       <div class="two"><button data-act="help-p">How to play</button><button data-act="settings-p">Settings</button></div>
       ${ranked ? '' : `<button data-act="restart">Restart this hole</button>`}
       <button data-act="quit">Quit to menu</button>
@@ -1053,7 +1058,7 @@ $('ov').addEventListener('input', ev => {
   persist(); applyAudio();
   if (k === 'music' && S.music > 0 && !paused) AU.music('title');
 });
-$('ov').addEventListener('change', ev => { if (ev.target.id === 'gany' && screen === 'maker') { makerScreen(); return; } const k = ev.target.dataset && ev.target.dataset.set; if (k === 'sfx' || k === 'amb') AU.play(k === 'sfx' ? 'hit' : 'blip'); });
+$('ov').addEventListener('change', ev => { if (ev.target.id === 'gany' && screen === 'maker') { makerScreen(); return; } const k = ev.target.dataset && ev.target.dataset.set; if (k === 'sfx' || k === 'amb') AU.play(k === 'sfx' ? 'hit' : 'blip', k === 'sfx' ? { c: 4, q: 0, p: 90, lie: 'fair' } : null); });
 function share(text, btn) {
   if (navigator.share && matchMedia('(hover: none)').matches) { navigator.share({ text }).catch(() => copy(text, btn, 'Copied')); return; }
   copy(text, btn, 'Copied');
@@ -1078,11 +1083,11 @@ function swingClick() {
   AU.unlock();
   const now = performance.now();
   if (meter.phase === 'idle' && now - introEnd < 350) return; // a press meant to skip the flyover as it ends shouldn't start a swing
-  if (meter.phase === 'idle') { meter = { phase: 'up', p: 0, power: 0, t0: now }; AU.play('tick'); buzz(8); }
+  if (meter.phase === 'idle') { meter = { phase: 'up', p: 0, power: 0, t0: now }; AU.play('tick', { n: 1 }); buzz(8); }
   else if (meter.phase === 'up') {
     meter.power = Math.max(1, Math.min(110, Math.round(meter.p)));
     if (club === PUTTER) { meter.phase = 'idle'; meter.flash = { p: meter.p, t: now }; takeShot(puttP(meter.p), 0); return; }
-    meter.phase = 'down'; meter.t0 = now; meter.flash = { p: meter.power, t: now }; AU.play('tick'); buzz(8);
+    meter.phase = 'down'; meter.t0 = now; meter.flash = { p: meter.power, t: now }; AU.play('tick', { n: 2 }); buzz(8);
   } else if (meter.phase === 'down') {
     const p = meter.p;
     const e = snapError(p);
@@ -1610,9 +1615,17 @@ function shotSounds(b) {
   if (a.lastZ > 0.02 && b.z <= 0.001) {
     const k = Math.min(1, a.lastZ / 3 + 0.35);
     if (t === T.SAND) AU.play('sand'); else if (t === T.WATER) AU.play('splash'); else if (t === T.TREES) AU.play('trees');
-    else AU.play('land', { k: t === T.GREEN || t === T.FRINGE ? k * 0.6 : k });
+    else AU.play('land', { k: t === T.GREEN || t === T.FRINGE ? k * 0.6 : k, s: ROLL_SND[t] });
   }
   a.lastZ = b.z;
+}
+// the ball rolling along the ground, from how far it moved since the last frame (sound only)
+const ROLL_SND = { [T.GREEN]: 'green', [T.FRINGE]: 'fringe', [T.FAIR]: 'fair', [T.TEE]: 'fair', [T.ROUGH]: 'rough', [T.SAND]: 'sand' };
+function rollSound(b, dt) {
+  const a = anim, p = a.rb; a.rb = b;
+  if (!p || !(dt > 0)) return;
+  const v = b.z < 0.02 && p.z < 0.02 ? Math.sqrt((b.x - p.x) * (b.x - p.x) + (b.y - p.y) * (b.y - p.y)) / dt : 0;
+  AU.roll(v, ROLL_SND[FL.terrainAt(G.h, b.x, b.y)]);
 }
 let loopErr = 0;
 // Frame pacing. Menus and the flyover behind them run at 30 fps. Play runs at the screen's rate
@@ -1656,9 +1669,10 @@ function frame(now) {
       const b = frameAt(anim);
       if (!anim.putt && (anim.tick = (anim.tick || 0) + 1) % 2 === 0) { anim.trail.push([b.x, b.y, b.z]); if (anim.trail.length > 80) anim.trail.shift(); }
       shotSounds(anim.putt ? b : frameAt({ res: anim.res, i: Math.floor(anim.i) }));
+      rollSound(b, dt);
       view = anim.putt ? anim.view : chaseView(anim, b, dt);
       if (anim.i >= f.length / 3) {
-        if (!anim.ended) { anim.ended = true; if (anim.res.out === 'holed') AU.play('cup'); }
+        if (!anim.ended) { anim.ended = true; AU.roll(0); if (anim.res.out === 'holed') AU.play('cup'); }
         hold += dt; if (hold > (anim.res.out === 'holed' ? 1.1 : 0.9)) endAnim();
       }
     } else if (mode === 'play') {
