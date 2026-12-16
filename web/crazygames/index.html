@@ -2840,22 +2840,45 @@ function drawGolferHead(g, hx, hy, r, hturn) {
   const back = Math.min(1, hturn);
   g.fillStyle = gcol('skin', 1); gdisc(g, hx, hy, r);
   g.fillStyle = gcol('skin', 0); g.fillRect(Math.round(hx - r * 0.2), Math.round(hy + r * 0.55), Math.max(1, Math.round(r * 0.7)), Math.max(1, Math.round(r * 0.35))); // jaw shadow
-  // hair covers the back of the head, more of it as he turns away
+  const L = typeof LOOKS !== 'undefined' ? LOOKS.cur() : { hat: 'cap', hairStyle: 'short' };
+  const hat = L.hat, hs = L.hairStyle, full = hat === 'cap' || hat === 'bucket' || hat === 'flat';
+  const R = (x, y, w, h) => g.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+  // hair styles that reach past the head go behind it first
   g.fillStyle = gcol('hair', 1);
-  const hw = r * (0.9 + back * 1.1);
-  for (let j = -Math.ceil(r * 0.2); j <= Math.ceil(r * 0.85); j++) { const w = Math.sqrt(Math.max(0, r * r - j * j)); const x0 = hx - w, x1 = Math.min(hx + w, hx - w + hw); if (x1 > x0) g.fillRect(Math.round(x0), Math.round(hy + j), Math.max(1, Math.round(x1 - x0)), 1); }
+  if (hs === 'long') R(hx - r, hy - r * 0.2, r * (0.9 + back * 0.9), r * 2.4);
+  if (hs === 'curly') gdisc(g, hx - r * 0.2 * (1 - back), hy - (full ? 0 : r * 0.2), r * 1.3);
+  if (hs === 'bun' && !full) gdisc(g, hx - r * 0.8 * (1 - back), hy - r * 0.95, r * 0.45);
+  // hair covers the back of the head, more of it as he turns away (a bald golfer keeps a low fringe)
+  if (hs !== 'bald') {
+    const hw = r * (0.9 + back * 1.1), top = full ? -Math.ceil(r * 0.2) : -Math.ceil(r);
+    for (let j = top; j <= Math.ceil(r * 0.85); j++) { const w = Math.sqrt(Math.max(0, r * r - j * j)); const x0 = hx - w, x1 = Math.min(hx + w, hx - w + hw); if (x1 > x0) g.fillRect(Math.round(x0), Math.round(hy + j), Math.max(1, Math.round(x1 - x0)), 1); }
+  } else R(hx - r * 0.95, hy + r * 0.1, r * (0.5 + back * 1.4), r * 0.45);
   if (back < 0.6) { // ear, eye, nose
     g.fillStyle = gcol('skin', 0); g.fillRect(Math.round(hx - r * 0.15), Math.round(hy + r * 0.05), Math.max(1, Math.round(r * 0.3)), Math.max(1, Math.round(r * 0.4)));
     g.fillStyle = GOUT; g.fillRect(Math.round(hx + r * 0.5), Math.round(hy - r * 0.05), 1, Math.max(1, Math.round(r * 0.22)));
     g.fillStyle = gcol('skin', 1); g.fillRect(Math.round(hx + r * 0.9), Math.round(hy + r * 0.05), Math.max(1, Math.round(r * 0.25)), Math.max(1, Math.round(r * 0.3)));
   }
-  // cap: crown, band shadow and a brim that points at the ball (shrinks as he turns away)
-  g.fillStyle = gcol('cap', 1);
-  for (let j = -Math.ceil(r * 1.05); j <= -Math.round(r * 0.15); j++) { const w = Math.sqrt(Math.max(0, (r * 1.06) * (r * 1.06) - j * j)); g.fillRect(Math.round(hx - w), Math.round(hy + j), Math.max(1, Math.round(w * 2)), 1); }
-  g.fillStyle = gcol('cap', 2); g.fillRect(Math.round(hx - r * 0.2), Math.round(hy - r * 0.9), Math.max(1, Math.round(r * 0.7)), Math.max(1, Math.round(r * 0.25)));
-  g.fillStyle = gcol('cap', 0); g.fillRect(Math.round(hx - r), Math.round(hy - r * 0.25), Math.round(r * 2), Math.max(1, Math.round(r * 0.15)));
-  const brim = r * 0.9 * (1 - back);
-  if (brim >= 1) { g.fillStyle = gcol('cap', 1); g.fillRect(Math.round(hx + r * 0.6), Math.round(hy - r * 0.32), Math.round(brim), Math.max(1, Math.round(r * 0.22))); }
+  const brim = r * 0.9 * (1 - back); // a peak points at the ball and shrinks as he turns away
+  if (hat === 'cap') { // crown, band shadow and peak
+    g.fillStyle = gcol('cap', 1);
+    for (let j = -Math.ceil(r * 1.05); j <= -Math.round(r * 0.15); j++) { const w = Math.sqrt(Math.max(0, (r * 1.06) * (r * 1.06) - j * j)); g.fillRect(Math.round(hx - w), Math.round(hy + j), Math.max(1, Math.round(w * 2)), 1); }
+    g.fillStyle = gcol('cap', 2); R(hx - r * 0.2, hy - r * 0.9, r * 0.7, r * 0.25);
+    g.fillStyle = gcol('cap', 0); R(hx - r, hy - r * 0.25, r * 2, r * 0.15);
+    if (brim >= 1) { g.fillStyle = gcol('cap', 1); R(hx + r * 0.6, hy - r * 0.32, brim, r * 0.22); }
+  } else if (hat === 'visor') { // a band round the head, hair showing above it
+    g.fillStyle = gcol('cap', 1); R(hx - r * 1.02, hy - r * 0.55, r * 2.04, r * 0.32);
+    g.fillStyle = gcol('cap', 2); R(hx - r * 0.6, hy - r * 0.55, r * 0.6, Math.max(1, r * 0.12));
+    if (brim >= 1) { g.fillStyle = gcol('cap', 0); R(hx + r * 0.6, hy - r * 0.35, brim, r * 0.22); }
+  } else if (hat === 'bucket') { // dome and a brim all the way round
+    g.fillStyle = gcol('cap', 1);
+    for (let j = -Math.ceil(r * 1.1); j <= -Math.round(r * 0.2); j++) { const w = Math.sqrt(Math.max(0, (r * 0.95) * (r * 0.95) - (j + r * 0.2) * (j + r * 0.2) * 0.7)); g.fillRect(Math.round(hx - w), Math.round(hy + j), Math.max(1, Math.round(w * 2)), 1); }
+    g.fillStyle = gcol('cap', 2); R(hx - r * 0.5, hy - r * 0.95, r * 0.5, r * 0.25);
+    g.fillStyle = gcol('cap', 0); R(hx - r * 1.4, hy - r * 0.25, r * 2.8, Math.max(1, r * 0.25));
+  } else if (hat === 'flat') { // low crown with a short peak
+    g.fillStyle = gcol('cap', 1); R(hx - r * 1.02, hy - r * 0.95, r * 2.04, r * 0.7);
+    g.fillStyle = gcol('cap', 2); R(hx - r * 0.7, hy - r * 0.95, r * 0.8, Math.max(1, r * 0.2));
+    if (brim * 0.8 >= 1) { g.fillStyle = gcol('cap', 0); R(hx + r * 0.6, hy - r * 0.4, brim * 0.8, r * 0.22); }
+  }
 }
 // p: projected spot under the golfer. sw: the swing clock (null at address)
 function drawGolfer(p, isPutt, sw, isWood) {
