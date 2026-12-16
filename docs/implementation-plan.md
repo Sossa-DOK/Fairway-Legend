@@ -8,7 +8,7 @@ Launch Fairway Legend Daily on your own website (target: a closed beta in Januar
 
 **Where it stands (16 Dec 2026).**
 
-- The web game is in `web/` and deploys to GitHub Pages on every push to `main`. Physics are `web-4`.
+- The web game is in `web/` and deploys to GitHub Pages on every push to `main`. Physics are `web-5`, with swing penalties, draw, fade and spin. There are six selectable golfers and a Pro character creator.
 - The server in `server/` is built and tested (17 tests): tickets, one ranked attempt a day, the replay check using the game's own `core.js`, daily and weekly boards (+5 for a missed day), Back 18 challenge codes, Pro rules (Back 18 and 12 extra hours). It is not deployed anywhere yet.
 - The game already talks to the server when a server URL is set; otherwise it plays offline with the bot score spread.
 - Player accounts and login are built and in review ([PR 15](https://github.com/Sossa-DOK/Fairway-Legend/pull/15)); its setup list is in `server/README.md` under What you need to set up.
