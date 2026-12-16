@@ -4,7 +4,9 @@ const $ = id => document.getElementById(id);
 const cv = $('cv'), cx = cv.getContext('2d');
 const mv = $('meter'), mx = mv.getContext('2d');
 const SW = 320, SH = 224, PX = 2;
-const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const osReduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let reduced = osReduced; // set from Settings below; defaults to the system setting
+let FF = '"FL Digits", "Pixelify Sans", monospace'; // canvas font; "Plain text" swaps it
 const LIEF = [0.55, 0.86, 1, 1, 0.62, 1, 1, 1];
 const TAU = Math.PI * 2;
 const BUILD = '2026-12-16';
@@ -14,8 +16,18 @@ const KEY = 'fld.v1';
 let save = { results: {}, ticket: null };
 try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.results) save = s; } catch (e) {}
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) {} };
-const DEFAULTS = { sfx: 0.8, music: 0.5, amb: 0.6, fly: true, hint: true, haptics: true, muted: false };
+const DEFAULTS = { sfx: 0.8, music: 0.5, amb: 0.6, fly: true, hint: true, haptics: true, muted: false, calm: osReduced, assist: false, shapes: true, plain: false, saver: false };
 const S = save.settings = Object.assign({}, DEFAULTS, save.settings || {});
+// accessibility and battery settings that change the page itself
+function applyA11y() {
+  reduced = !!S.calm;
+  FF = S.plain ? 'system-ui, sans-serif' : '"FL Digits", "Pixelify Sans", monospace';
+  const c = document.body.classList;
+  c.toggle('calm', reduced); c.toggle('plain', !!S.plain); c.toggle('noshapes', !S.shapes);
+}
+applyA11y();
+// timing assist: a slower meter and a wider snap window, in practice rounds only (never ranked or Back 18)
+const assistOn = () => !!(S.assist && G && G.kind === 'practice' && !G.ranked);
 const applyAudio = () => AU.setVolumes(S.muted ? { sfx: 0, music: 0, amb: 0 } : { sfx: S.sfx, music: S.music, amb: S.amb });
 applyAudio();
 const buzz = ms => { if (S.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) {} };
@@ -245,11 +257,13 @@ function hud() {
   if (!G) return;
   const { h, st } = G;
   const onGreen = club === PUTTER && (st.lie === T.GREEN || st.lie === T.FRINGE);
-  const key = [G.kind, G.idx, G.ranked, st.strokes, st.lie, club, putt.range, Math.round(st.x * 10), mode].join();
+  const key = [G.kind, G.idx, G.ranked, st.strokes, st.lie, club, putt.range, Math.round(st.x * 10), mode, assistOn()].join();
   if (key === hudKey) return; hudKey = key;
-  $('h-hole').textContent = holeTitle();
+  // the bar shows the short form; the day/practice prefix hides on narrow phones
+  const ht = holeTitle(), cut = ht.lastIndexOf(' · ');
+  $('h-hole').innerHTML = cut > 0 ? `<span class="hd">${esc(ht.slice(0, cut))} · </span>${esc(ht.slice(cut + 3))}` : esc(ht);
   $('h-stroke').textContent = st.done ? 'Done' : 'Shot ' + (st.strokes + 1);
-  $('h-mode').textContent = G.ranked ? 'Ranked' : 'Practice';
+  $('h-mode').textContent = G.ranked ? 'Ranked' : assistOn() ? 'Practice · Assist' : 'Practice';
   $('h-mode').className = G.ranked ? 'tag rk' : 'tag';
   $('i-lie').textContent = LIE_NAME[st.lie];
   $('i-dist').textContent = onGreen ? yd(distTo(st, h)) + ' · ' + readBreak() : yd(distTo(st, h)) + ' to the pin';
@@ -327,8 +341,25 @@ function suggestedMeter() {
 // G = { kind: 'daily' | 'practice' | 'back18', ranked, list: [{n, slot}], idx, cards: [], h, st, art, challenge }
 const dayList = n => [{ n, slot: 1 }, { n, slot: 2 }];
 const back18List = start => { const l = []; for (let d = start - 8; d <= start; d++) l.push(...dayList(d)); return l; };
+// First visit: one click on the title puts the player on a practice tee (yesterday's first hole),
+// with tips on screen. Their ranked round stays untouched for when they're ready.
+function warmUp() { startRound('practice', [{ n: TODAY - 1, slot: 1 }], false, { warmup: true }); }
+let coachTip = '';
+function coach() {
+  const el = $('toast');
+  if (!G || !G.warmup || mode !== 'play' || paused || intro) { if (coachTip && el.textContent === coachTip) el.hidden = true; coachTip = ''; return; }
+  if (!el.hidden && el.textContent !== coachTip) return; // let shot news show first
+  const touch = matchMedia('(hover: none)').matches, sw = touch ? 'Tap Swing' : 'Press Space';
+  const t = meter.phase === 'up' ? (club === PUTTER ? 'Again to set the putt\'s power: the blue tick is the distance' : 'Again to set the power. The blue tick is the distance to the pin')
+    : meter.phase === 'down' ? 'Again as the marker crosses the white line'
+    : club === PUTTER ? 'Putting: ' + sw.toLowerCase() + ' to start, again to set power'
+    : G.st.strokes === 0 ? 'Warm-up hole. ' + sw + ' to start your swing'
+    : (touch ? '◀ ▶ aim, − + change club. ' : '← → aim, ↑ ↓ change club. ') + 'Then swing';
+  if (t !== coachTip || el.hidden) { coachTip = t; toast(t, 60000); }
+}
 function holeTitle() {
   if (!G) return '';
+  if (G.warmup) return 'Warm-up hole';
   if (G.kind === 'back18') return 'Back 18 · Hole ' + (G.idx + 1);
   const n = G.list[0].n;
   const pre = G.ranked ? dayLabel(n) : n === TODAY - 1 ? 'Yesterday' : 'Practice ' + (n >= 1 ? '#' + n : dateLabel(n));
@@ -371,8 +402,8 @@ function loadHole(i) {
   AU.music(null); AU.ambience(true, h.wind.mph);
   if (st.done) return finishHole();
   setupShot();
-  intro = reduced || !S.fly || st.strokes > 0 ? null : { t: 0 };
-  if (!intro) banner = { text: 'HOLE ' + (i + 1), sub: 'PAR ' + h.par + ' · ' + h.len + ' YDS', t: performance.now(), ms: 1600 };
+  intro = reduced || !S.fly || G.warmup || st.strokes > 0 ? null : { t: 0 };
+  if (!intro) banner = { text: G.warmup ? 'WARM-UP' : 'HOLE ' + (i + 1), sub: 'PAR ' + h.par + ' · ' + h.len + ' YDS', t: performance.now(), ms: 1600 };
 }
 function cardOf(h, st) { return { n: h.n, slot: h.slot, par: h.par, s: st.strokes, holed: st.holed, pen: st.pen, hd: Math.round(st.holedDist * 10) / 10, ends: st.ends.slice(), shots: st.shots.slice() }; }
 function takeShot(power, e) {
@@ -397,7 +428,7 @@ function endAnim() {
   if (res.out === 'holed') {
     const diff = st.strokes - h.par, name = scoreName(st.strokes, h.par, true);
     toast('In the hole! ' + name + '.', 2200);
-    if (diff <= -1 || st.strokes === 1) { AU.play('fanfare', { big: diff <= -2 || st.strokes === 1 }, 0.3); AU.play('applause', { n: diff <= -2 ? 1 : 0.8 }, 0.2); burst(diff <= -2 ? 120 : 70); }
+    if (diff <= -1 || st.strokes === 1) { AU.play('fanfare', { big: diff <= -2 || st.strokes === 1 }, 0.3); AU.play('applause', { n: diff <= -2 ? 1 : 0.8 }, 0.2); burst(diff <= -2 ? 120 : 70); if (!G.warmup) PORTAL.happy(); }
     else if (diff === 0) AU.play('applause', { n: 0.4 }, 0.2);
     else if (diff >= 2) AU.play('groan', null, 0.2);
     banner = { text: name.toUpperCase() + '!', t: now, ms: 2200, gold: diff <= 0 };
@@ -488,7 +519,7 @@ function scorecard(list, cards, other) {
     const oTot = other ? part.reduce((a, _, i) => a + (other[s + i] || 0), 0) : '';
     rows.push(`<table class="sc"><tr><th>Hole</th>${part.map((_, i) => `<th>${s + i + 1}</th>`).join('')}<th>${list.length > 9 ? (s ? 'In' : 'Out') : 'Tot'}</th></tr>
       <tr><td>Par</td>${part.map(l => `<td>${FL.getHole(l.n, l.slot).par}</td>`).join('')}<td>${pTot}</td></tr>
-      <tr class="me"><td>You</td>${cs.map(c => `<td class="${scoreCls(c)}">${c ? (c.holed ? c.s : 'X') : ''}</td>`).join('')}<td>${sTot}</td></tr>
+      <tr class="me"><td>You</td>${cs.map(c => `<td class="${scoreCls(c)}"${c ? ` aria-label="${c.holed ? c.s + ', ' + scoreName(c.s, c.par, true) : 'picked up'}"` : ''}><span>${c ? (c.holed ? c.s : 'X') : ''}</span></td>`).join('')}<td>${sTot}</td></tr>
       ${other ? `<tr><td>${esc(G.challenge.name)}</td>${part.map((_, i) => `<td>${other[s + i] || ''}</td>`).join('')}<td>${oTot || ''}</td></tr>` : ''}</table>`);
   }
   return rows.join('');
@@ -498,7 +529,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 // ---------- overlays and menus ----------
 // The overlay sits below the view in portrait, and beside it in landscape, so the
 // course keeps flying past behind every menu.
-const landscape = matchMedia('(orientation: landscape) and (max-height: 560px)');
+const landscape = matchMedia('(orientation: landscape) and (max-height: 560px), (min-width: 900px) and (min-height: 561px) and (orientation: landscape)');
 function placeOverlay() {
   const st = document.querySelector('.stage'), ov = $('ov');
   if (landscape.matches) { ov.style.top = st.offsetTop + 'px'; ov.style.left = (st.offsetLeft + st.offsetWidth + 10) + 'px'; }
@@ -515,7 +546,7 @@ function showOverlay(html, name) {
   $('h-menu').hidden = screen === 'title' || screen === 'home';
   const f = $('ov').querySelector('[autofocus]'); if (f && !matchMedia('(hover: none)').matches) f.focus({ preventScroll: true });
 }
-function hideOverlay() { $('ov').hidden = true; $('h-mode').hidden = false; $('h-menu').hidden = false; hudKey = ''; screen = ''; document.body.dataset.screen = 'play'; }
+function hideOverlay() { if ($('ov').contains(document.activeElement)) document.activeElement.blur(); $('ov').hidden = true; $('h-mode').hidden = false; $('h-menu').hidden = false; hudKey = ''; screen = ''; document.body.dataset.screen = 'play'; }
 function countdown() {
   const now = new Date(), mid = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
   let s = Math.max(0, Math.floor((mid - now) / 1000));
@@ -561,10 +592,11 @@ function home() {
       <p class="facts"><b>Par ${h1.par + h2.par}</b> · hole 1: par ${h1.par}, ${h1.len} yd · hole 2: par ${h2.par}, ${h2.len} yd</p>
       ${main}
       <p class="note">${r ? `You shot ${r.s} (${vp(r.s - r.par)}). New holes in <span class="cd">${countdown()}</span>.` : tk ? 'Your ranked round is in progress. Pick up where you left off.' : 'One ranked attempt at both holes. It counts as soon as you tee off.'}</p>
+      <p class="wklab"><span>This week</span><b>${wk.played ? vp(wk.tot) : ''}</b></p>
       <div class="week" aria-label="This week">${wk.days.map((d, i) => `<span class="${d.today ? 'on' : ''}" style="--h:${6 + i * 3}px"><i></i>${DAYS[i]}<b>${d.r ? vp(d.r.s - d.r.par) : d.future ? '' : '–'}</b></span>`).join('')}</div>
       <nav class="menu">
         <button data-act="practice">Practice<small>Yesterday and the archive</small></button>
-        <button data-act="b18s">The Back 18 <span class="pro">Pro</span><small>18 holes, challenge a friend</small></button>
+        <button data-act="b18s"><span>The Back 18<span class="pro">Pro</span></span><small>18 holes, challenge a friend</small></button>
         <button data-act="stats">Stats<small>Streaks and history</small></button>
         <button data-act="help">How to play<small>Swing, putting, scoring</small></button>
         <button class="wide" data-act="settings">Settings<small>Sound, music, controls</small></button>
@@ -657,6 +689,14 @@ function settingsScreen(from) {
         ${tg('fly', 'Hole flyover', 'Fly down each hole before you tee off')}
         ${tg('hint', 'Power hint', 'Blue tick on the meter for the distance')}
         ${tg('haptics', 'Vibration', 'Buzz on each swing click (Android)')}
+      </div>
+      <h2>Accessibility</h2>
+      <div class="set">
+        ${tg('assist', 'Timing assist', 'Slower meter and a wider snap window. Practice only: never in ranked rounds or the Back 18')}
+        ${tg('calm', 'Reduce motion', 'No flyover, flashing, confetti or camera glide')}
+        ${tg('shapes', 'Score shapes', 'Circles and squares on scorecards, as well as colour')}
+        ${tg('plain', 'Plain text', 'A clearer, non-pixel font')}
+        ${tg('saver', 'Battery saver', '30 frames a second and a shorter view distance')}
       </div>
       <h2>Online leaderboard</h2>
       <p class="note">Leave this empty to play offline. With a server, ranked rounds are checked and ranked against everyone.</p>
@@ -776,6 +816,15 @@ function showBetween() {
     </div>`, 'between');
 }
 function showPracticeEnd(tot, par) {
+  if (G.warmup) return showOverlay(`
+    <div class="card result">
+      <p class="kick">Warm-up · par ${par}</p>
+      <h1>${scoreName(tot, par, G.cards[0].holed)}</h1>
+      <p class="facts">That one didn't count. Today's two holes are ready: one ranked try, and your score is the total.</p>
+      <button class="big" data-act="ranked" autofocus>Tee off: ranked round</button>
+      <div class="two"><button data-act="warmup">Another warm-up</button><button data-act="help">How to play</button></div>
+      <button data-act="home">Menu</button>
+    </div>`, 'result');
   showOverlay(`
     <div class="card result">
       <p class="kick">Practice · ${dayLabel(G.list[0].n)}</p>
@@ -826,7 +875,7 @@ $('ov').addEventListener('click', ev => {
     if (NET.on && clean && clean !== save.net.name) api('PATCH', '/v1/players/me', { name: clean }).then(p => { save.net.name = p.name; persist(); }, () => {});
   }
   if (b.dataset.tog) {
-    const k = b.dataset.tog; S[k] = !S[k]; persist(); applyAudio(); syncMute();
+    const k = b.dataset.tog; S[k] = !S[k]; persist(); applyAudio(); syncMute(); applyA11y(); hudKey = '';
     if (k === 'muted' && !S.muted) AU.music(paused ? null : 'title');
     AU.play('blip'); settingsScreen(); return;
   }
@@ -834,7 +883,8 @@ $('ov').addEventListener('click', ev => {
   if (a !== 'reset') resetArmed = false;
   const quiet = ['copy', 'replay', 'start'];
   if (quiet.indexOf(a) < 0) AU.play(a === 'home' || a === 'pause' ? 'back' : 'select');
-  if (a === 'start') { AU.play('start'); AU.music('title'); if (!save.seenHelp) { save.seenHelp = true; persist(); helpScreen(0, 'first'); } else home(); }
+  if (a === 'start') { AU.play('start'); AU.music('title'); if (!save.seenHelp) { save.seenHelp = true; persist(); warmUp(); } else home(); }
+  else if (a === 'warmup') warmUp();
   else if (a === 'ranked') startRound('daily', dayList(TODAY), true);
   else if (a === 'result') showResult(TODAY);
   else if (a === 'practice') practiceScreen();
@@ -909,8 +959,10 @@ function fallbackCopy(text, done) {
 // ---------- swing meter ----------
 const MLO = -15, MHI = 110, SPEED = 100 / 0.95; // % per second
 const mpx = p => 18 + (p - MLO) / (MHI - MLO) * 324;
+let assistToldFor = false;
 function swingClick() {
   if (intro) { intro = null; introEnd = performance.now(); return; }
+  if (S.assist && mode === 'play' && G && !assistOn() && !assistToldFor) { assistToldFor = true; toast(G.ranked ? 'Timing assist is off in ranked rounds' : 'Timing assist is off in the Back 18', 1800); }
   if (mode !== 'play' || paused) return;
   AU.unlock();
   const now = performance.now();
@@ -922,7 +974,8 @@ function swingClick() {
     meter.phase = 'down'; meter.t0 = now; AU.play('tick'); buzz(8);
   } else if (meter.phase === 'down') {
     const p = meter.p;
-    let e = Math.abs(p) < 0.8 ? 0 : Math.round(-p * 100 / 12);
+    const win = assistOn() ? 2.4 : 0.8; // assist: a wider perfect window (practice only)
+    let e = Math.abs(p) < win ? 0 : Math.round(-p * 100 / (assistOn() ? 24 : 12));
     e = Math.max(-100, Math.min(100, e));
     meter.phase = 'idle';
     if (e === 0) toast('Perfect strike', 900);
@@ -931,7 +984,7 @@ function swingClick() {
 }
 function tickMeter(now) {
   if (paused) return;
-  const sp = club === PUTTER ? SPEED * 0.8 : SPEED;
+  const sp = (club === PUTTER ? SPEED * 0.8 : SPEED) * (assistOn() ? 0.55 : 1);
   if (meter.phase === 'up') {
     meter.p = (now - meter.t0) / 1000 * sp;
     if (meter.p >= 110) { meter.p = 110; meter.power = 110; if (club === PUTTER) { meter.phase = 'idle'; takeShot(puttP(110), 0); return; } meter.phase = 'down'; meter.t0 = now; }
@@ -946,20 +999,28 @@ function drawMeter() {
   g.fillStyle = '#0a2418'; g.fillRect(14, 8, 332, 22);
   g.fillStyle = '#3d6b52'; g.fillRect(mpx(MLO), 11, mpx(0) - mpx(MLO), 16);
   g.fillStyle = '#ff4d3d'; g.fillRect(mpx(100), 11, mpx(110) - mpx(100), 16);
+  // stripes mark the overpower zone by pattern as well as colour
+  g.fillStyle = '#0a2418'; for (let x = Math.ceil(mpx(100)) + 1; x < mpx(110); x += 4) for (let y = 0; y < 16; y += 2) g.fillRect(x + (y >> 1) % 4 - 1, 11 + y, 1, 2);
   const fill = meter.phase === 'down' ? meter.power : meter.phase === 'up' ? meter.p : 0;
   g.fillStyle = meter.phase === 'down' ? '#e8a41f' : '#ffd23f'; g.fillRect(mpx(0), 11, mpx(Math.min(100, fill)) - mpx(0), 16);
   g.fillStyle = '#0a2418';
   for (let p = 25; p < 110; p += 25) g.fillRect(Math.round(mpx(p)), 11, 1, 16);
-  g.font = '10px "Pixelify Sans", monospace'; g.textAlign = 'center'; g.fillStyle = '#cfe3d4';
+  g.font = '10px ' + FF; g.textAlign = 'center'; g.fillStyle = '#cfe3d4';
   if (isPutt) for (const f of [0.25, 0.5, 0.75, 1]) { const v = putt.range * f; g.fillText((v % 1 ? v.toFixed(1) : v) + ' yd', mpx(f * 100), 40); }
   else for (const p of [50, 100]) g.fillText(p + '%', mpx(p), 40);
+  if (assistOn() && club !== PUTTER) { g.fillStyle = '#ffffff55'; g.fillRect(Math.round(mpx(-2.4)), 8, Math.round(mpx(2.4) - mpx(-2.4)), 22); }
   g.fillStyle = '#fff'; g.fillRect(Math.round(mpx(0)) - 1, 6, 3, 26);
   const sp = mode === 'play' && G && S.hint ? suggestedMeter() : null;
   if (sp !== null) { g.fillStyle = '#5ec8ff'; const x = Math.round(mpx(sp)); g.fillRect(x - 3, 0, 7, 2); g.fillRect(x - 2, 2, 5, 2); g.fillRect(x - 1, 4, 3, 3); }
   if (meter.phase === 'down') { g.fillStyle = '#fff'; g.fillRect(Math.round(mpx(meter.power)), 8, 2, 22); }
   if (meter.phase !== 'idle') { g.fillStyle = '#111'; const x = Math.round(mpx(meter.p)); g.fillRect(x - 2, 4, 5, 30); g.fillStyle = '#fff'; g.fillRect(x - 1, 5, 3, 28); }
-  const lab = meter.phase === 'idle' ? (isPutt ? 'Putt' : 'Swing') : meter.phase === 'up' ? 'Set power' : 'Snap!';
+  const busy = mode !== 'play' || paused || !!intro;
+  const lab = busy ? (intro ? 'Skip flyover' : mode === 'anim' || mode === 'wait' ? '…' : isPutt ? 'Putt' : 'Swing')
+    : meter.phase === 'idle' ? (isPutt ? 'Putt' : 'Swing') : meter.phase === 'up' ? 'Set power' : 'Snap!';
   if ($('swing').textContent !== lab) $('swing').textContent = lab;
+  const ctl = document.querySelector('.ctrl');
+  ctl.classList.toggle('lock', (busy && !intro) || meter.phase !== 'idle'); // aim and club can't change now
+  ctl.classList.toggle('busy', busy && !intro);
 }
 
 // ---------- 3D view ----------
@@ -1025,7 +1086,7 @@ function render(now) {
   const ball = anim ? frameAt(anim) : { x: G.st.x, y: G.st.y, z: 0 };
   for (const t of art.trees) {
     const dx = t.x - v.x, dy = t.y - v.y, d = dx * fx + dy * fy;
-    if (d < (v.near || 1.5) || d > 330) continue;
+    if (d < (v.near || 1.5) || d > treeFar) continue;
     const lat = dx * rx + dy * ry; if (Math.abs(lat) > d * 1.1 + 10) continue;
     spr.push({ d, t, lat });
   }
@@ -1171,9 +1232,11 @@ function drawGreenGrid(v, now) {
 function drawMinimap(ball) {
   const h = G.h, W = 44, sc = W / h.W, Hh = Math.round(Math.min(150, h.H * sc)), s2 = Hh / h.H, x0 = SW - W - 5, y0 = 5;
   cx.fillStyle = '#0a2418'; cx.fillRect(x0 - 2, y0 - 2, W + 4, Hh + 4);
-  cx.imageSmoothingEnabled = true; cx.drawImage(G.art.map, x0, y0, W, Hh); cx.imageSmoothingEnabled = false;
+  const art = G.art;
+  if (!art.mini || art.mini.height !== Hh) art.mini = sprite(W, Hh, g => { g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(art.map, 0, 0, W, Hh); });
+  cx.drawImage(art.mini, x0, y0);
   const mp = (x, y) => [Math.round(x0 + x * sc), Math.round(y0 + y * s2)];
-  const [px, py] = mp(h.pin.x, h.pin.y); cx.fillStyle = '#ff4d3d'; cx.fillRect(px - 1, py - 1, 3, 3);
+  const [px, py] = mp(h.pin.x, h.pin.y); cx.fillStyle = '#0a2418'; cx.fillRect(px - 2, py - 2, 5, 5); cx.fillStyle = '#ff4d3d'; cx.fillRect(px - 1, py - 1, 3, 3);
   if (mode === 'play') {
     const ax = FL.isin(aim), ay = -FL.icos(aim), L = club === PUTTER ? 10 : CARRY[club][100] * lieF();
     cx.fillStyle = '#ffd23f';
@@ -1184,9 +1247,9 @@ function drawMinimap(ball) {
 function box(x, y, w, h) { cx.fillStyle = 'rgba(10,36,24,0.85)'; cx.fillRect(x, y, w, h); cx.fillStyle = '#2d6b49'; cx.fillRect(x, y, w, 1); cx.fillRect(x, y + h - 1, w, 1); cx.fillRect(x, y, 1, h); cx.fillRect(x + w - 1, y, 1, h); }
 function drawInfo() {
   const h = G.h, st = G.st;
-  cx.font = '10px "Pixelify Sans", monospace'; cx.textAlign = 'left'; cx.textBaseline = 'top';
+  cx.font = '10px ' + FF; cx.textAlign = 'left'; cx.textBaseline = 'top';
   box(5, 5, 104, 39);
-  cx.fillStyle = '#ffd23f'; cx.fillText((G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
+  cx.fillStyle = '#ffd23f'; cx.fillText((G.warmup ? 'WARM-UP' : G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
   cx.fillStyle = '#f2f7ee'; cx.fillText(h.len + ' YDS', 10, 19);
   cx.fillText(mode === 'home' || mode === 'result' || mode === 'between' || intro ? 'FLYOVER' : anim || mode === 'wait' ? 'SHOT ' + st.shots.length : 'SHOT ' + (st.strokes + 1) + '   ' + Math.round(distTo(st, h)) + ' TO PIN', 10, 30);
   box(5, SH - 30, 60, 25);
@@ -1208,7 +1271,7 @@ function burst(n) {
   for (let i = 0; i < n; i++) confetti.push({ x: SW / 2 + (Math.random() - 0.5) * 60, y: 70, vx: (Math.random() - 0.5) * 220, vy: -60 - Math.random() * 160, c: CONF[i % CONF.length], life: 1.6 + Math.random() * 1.2 });
 }
 function outlined(text, x, y, size, col, weight) {
-  cx.font = (weight || 700) + ' ' + size + 'px "Pixelify Sans", monospace';
+  cx.font = (weight || 700) + ' ' + size + 'px ' + FF;
   cx.fillStyle = '#0a2418';
   for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2], [-1, -1], [1, 1], [-1, 1], [1, -1], [2, 2], [0, 3]]) cx.fillText(text, x + dx, y + dy);
   cx.fillStyle = col; cx.fillText(text, x, y);
@@ -1239,10 +1302,10 @@ function drawLogo(now) {
   outlined('LEGEND', SW / 2, 96, 34, '#ffffff');
   cx.save(); cx.translate(SW / 2 + 82, 108); cx.rotate(-0.12);
   cx.fillStyle = '#ff4d3d'; cx.fillRect(-24, -8, 48, 16); cx.fillStyle = '#0a2418'; cx.fillRect(-24, 8, 48, 2);
-  cx.font = '700 11px "Pixelify Sans", monospace'; cx.fillStyle = '#fff'; cx.fillText('DAILY', 0, 1);
+  cx.font = '700 11px ' + FF; cx.fillStyle = '#fff'; cx.fillText('DAILY', 0, 1);
   cx.restore();
   if (reduced || Math.floor(now / 500) % 2) outlined('PRESS START', SW / 2, 186, 14, '#ffffff', 600);
-  cx.font = '9px "Pixelify Sans", monospace'; cx.fillStyle = '#e8f2ea'; cx.fillText('DAY #' + TODAY + '  ·  TWO NEW HOLES EVERY DAY', SW / 2, 208);
+  cx.font = '9px ' + FF; cx.fillStyle = '#e8f2ea'; cx.fillText('DAY #' + TODAY + '  ·  TWO NEW HOLES EVERY DAY', SW / 2, 208);
   cx.textBaseline = 'top'; cx.textAlign = 'left';
 }
 
@@ -1272,9 +1335,26 @@ function shotSounds(b) {
   a.lastZ = b.z;
 }
 let loopErr = 0;
+// Frame pacing. Menus and the flyover behind them run at 30 fps. Play runs at the screen's rate
+// unless Battery saver is on, or the view is slow to draw on this device (then we drop to 30 fps
+// and a shorter tree distance by ourselves). Physics playback is timed, so speed never changes.
+let renders = 0, lastFrame = 0, slowAvg = 0, autoSaver = false, treeFar = 330;
+const lowPower = () => S.saver || autoSaver;
 function loop(now) {
-  try { frame(now); } catch (e) { if (loopErr++ < 3) console.error(e); }
   requestAnimationFrame(loop);
+  const calmScene = mode === 'home' || mode === 'title' || mode === 'result' || mode === 'between' || paused;
+  const cap = calmScene || lowPower() ? 1000 / 30 : 0;
+  if (cap && now - lastFrame < cap - 4) { if (meter.phase !== 'idle') { tickMeter(now); drawMeter(); } return; }
+  lastFrame = now; renders++;
+  PORTAL.gameplay((mode === 'play' || mode === 'anim' || mode === 'wait') && !paused && !document.hidden);
+  treeFar = lowPower() ? 220 : 330;
+  const t0 = performance.now();
+  try { frame(now); } catch (e) { if (loopErr++ < 3) console.error(e); }
+  const cost = performance.now() - t0;
+  if (!document.hidden && view) {
+    slowAvg = slowAvg * 0.95 + cost * 0.05;
+    if (!autoSaver && slowAvg > 14 && now > 5000) autoSaver = true; // can't hold 60 fps: ease off
+  }
 }
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
@@ -1308,8 +1388,9 @@ function frame(now) {
       hud();
     }
     if (view) render(now);
+    coach();
   }
-  if (mode === 'play' || meter.phase !== 'idle') drawMeter();
+  if (mode === 'play' || mode === 'anim' || meter.phase !== 'idle') drawMeter();
   if (now - cdLast > 500) { cdLast = now; for (const c of document.querySelectorAll('#ov .cd')) c.textContent = countdown(); if (mode === 'home' && FL.holeNumberFor(new Date()) !== TODAY && screen === 'home') home(); }
 }
 
@@ -1328,7 +1409,10 @@ for (const [id, d] of [['a-left', -1], ['a-right', 1]]) {
   b.addEventListener('pointerdown', e => { if (!primary(e)) return; e.preventDefault(); aimStep(d); let n = 0; clearInterval(aimHold); aimHold = setInterval(() => { n++; aimStep(d * (n > 12 ? 3 : 1)); }, 45); });
   for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => clearInterval(aimHold));
   b.addEventListener('contextmenu', e => e.preventDefault());
+  b.addEventListener('click', e => { if (e.detail === 0) aimStep(d * 3); }); // Enter or Space on a focused button
 }
+// Swing and meter as keyboard buttons too (pointerdown alone misses Enter)
+$('swing').addEventListener('click', e => { if (e.detail === 0) swingClick(); });
 let drag = null;
 cv.addEventListener('pointerdown', e => {
   if (mode === 'title') { const s = $('ov').querySelector('[data-act="start"]'); if (s) s.click(); return; }
@@ -1342,6 +1426,8 @@ cv.addEventListener('pointermove', e => {
   aim = FL.wrapA(Math.round(drag.a + dpx * (club === PUTTER ? 0.2 : 0.5)));
 });
 for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => { drag = null; clearInterval(aimHold); });
+// Space swings during play, so it must not also press whichever button has focus
+addEventListener('keyup', e => { if (e.code === 'Space' && !paused && (mode === 'play' || mode === 'anim') && !(e.target.closest && e.target.closest('#ov,input,textarea,select'))) e.preventDefault(); });
 addEventListener('keydown', e => {
   const tg = e.target;
   if (tg.closest && tg.closest('input,textarea,select,summary,a')) return;
@@ -1385,5 +1471,5 @@ cx.imageSmoothingEnabled = false;
 titleScreen();
 netInit();
 requestAnimationFrame(loop);
-window.__FLD = { get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; }, hint: () => (mode === "play" && G ? suggestedMeter() : null) };
+window.__FLD = { get perf() { return { renders, autoSaver, slowAvg: +slowAvg.toFixed(2) }; }, get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; }, hint: () => (mode === "play" && G ? suggestedMeter() : null) };
 }
