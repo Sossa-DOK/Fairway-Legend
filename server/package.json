@@ -1,0 +1,13 @@
+{
+  "name": "fairway-legend-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Daily round verification, leaderboards and Back 18 challenges for Fairway Legend Daily",
+  "main": "src/index.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  },
+  "license": "UNLICENSED"
+}
