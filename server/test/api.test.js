@@ -15,10 +15,10 @@ test('health and day info', async () => {
   const srv = await startServer();
   try {
     const h = await srv.call('GET', '/v1/health');
-    assert.deepStrictEqual(h.body, { ok: true, physics: FL.PHYS_VERSION, utcDay: 10, openDays: { min: 9, max: 10 + 1 } });
+    assert.deepStrictEqual(h.body, { ok: true, physics: FL.PHYS_VERSION, utcDay: 10, dayEndsAt: noonOf(10) + 12 * 3600e3, proExtraHours: 12, proRequired: false });
     const d = await srv.call('GET', '/v1/daily/10');
     assert.strictEqual(d.body.par, FL.getHole(10, 1).par + FL.getHole(10, 2).par);
-    assert.strictEqual((await srv.call('GET', '/v1/daily/12')).status, 400); // the future stays hidden
+    assert.strictEqual((await srv.call('GET', '/v1/daily/11')).status, 400); // tomorrow stays hidden
     assert.strictEqual((await srv.call('GET', '/v1/nope')).status, 404);
     assert.strictEqual((await srv.call('DELETE', '/v1/health')).status, 405);
   } finally { await srv.close(); }
@@ -78,8 +78,9 @@ test('daily round: ticket rules and progress cannot be rewound', async () => {
     // no ticket
     assert.strictEqual((await srv.call('POST', '/v1/daily/10/submit', { ticketId: 'x', ...round }, p.token)).status, 404);
     // day not open
-    assert.strictEqual((await srv.call('POST', '/v1/daily/8/start', undefined, p.token)).body.error, 'day_closed');
-    assert.strictEqual((await srv.call('POST', '/v1/daily/12/start', undefined, p.token)).body.error, 'day_closed');
+    // only today's UTC day can be started
+    assert.strictEqual((await srv.call('POST', '/v1/daily/9/start', undefined, p.token)).body.error, 'day_closed');
+    assert.strictEqual((await srv.call('POST', '/v1/daily/11/start', undefined, p.token)).body.error, 'day_closed');
 
     const st = await srv.call('POST', '/v1/daily/10/start', undefined, p.token);
     assert.strictEqual(st.status, 201);
@@ -110,14 +111,42 @@ test('daily round: ticket rules and progress cannot be rewound', async () => {
   } finally { await srv.close(); }
 });
 
-test('daily round: late submissions close a day after the last time zone', async () => {
+test('daily round: hard UTC cut-off, 12 extra hours to finish for Pro', async () => {
+  const H = 3600e3, endOf10 = noonOf(10) + 12 * H;
+  const srv = await startServer({ proRequired: true, adminToken: 'secret-admin' });
+  try {
+    const free = await srv.player('Free'), pro = await srv.player('Pro'), late = await srv.player('Late');
+    assert.strictEqual((await srv.call('POST', `/v1/admin/players/${pro.playerId}/pro`, {}, 'secret-admin')).status, 200);
+    const tf = (await srv.call('POST', '/v1/daily/10/start', undefined, free.token)).body;
+    const tp = (await srv.call('POST', '/v1/daily/10/start', undefined, pro.token)).body;
+    assert.strictEqual(tf.deadline, endOf10);
+    assert.strictEqual(tp.deadline, endOf10 + 12 * H);
+    const round = dailyRound(10, 4);
+
+    srv.setNow(endOf10 + 1 * H); // 01:00 UTC the next day
+    // nobody can start yesterday's round, Pro included
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', undefined, late.token)).body.error, 'day_closed');
+    // a free player missed the cut-off; the answer says Pro would have had time
+    const f = await srv.call('POST', '/v1/daily/10/submit', { ticketId: tf.ticketId, ...round }, free.token);
+    assert.strictEqual(f.status, 402); assert.strictEqual(f.body.error, 'pro_required');
+    assert.strictEqual((await srv.call('PUT', '/v1/daily/10/progress', { ticketId: tf.ticketId, holes: [] }, free.token)).status, 402);
+    // Pro can resume and finish
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', undefined, pro.token)).body.resumed, true);
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/submit', { ticketId: tp.ticketId, ...round }, pro.token)).status, 201);
+
+    srv.setNow(endOf10 + 12 * H); // the extra time is over for everyone
+    const f2 = await srv.call('POST', '/v1/daily/10/submit', { ticketId: tf.ticketId, ...round }, free.token);
+    assert.strictEqual(f2.body.error, 'day_closed');
+  } finally { await srv.close(); }
+});
+
+test('with the Pro switch off, everyone gets the extra 12 hours', async () => {
   const srv = await startServer();
   try {
     const p = await srv.player('Dan');
-    const st = await srv.call('POST', '/v1/daily/9/start', undefined, p.token);
-    srv.setNow(noonOf(12)); // open days 11..13; day 10 is still accepted, day 9 is not
-    const r = await srv.call('POST', '/v1/daily/9/submit', { ticketId: st.body.ticketId, ...dailyRound(9) }, p.token);
-    assert.strictEqual(r.body.error, 'day_closed');
+    const t = (await srv.call('POST', '/v1/daily/10/start', undefined, p.token)).body;
+    srv.setNow(noonOf(11) - 1000); // 11:59:59 UTC the next day
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/submit', { ticketId: t.ticketId, ...dailyRound(10) }, p.token)).status, 201);
   } finally { await srv.close(); }
 });
 
@@ -133,14 +162,15 @@ test('weekly leaderboard adds up the week and charges missed days', async () => 
       tp.a = (tp.a || 0) + ra.body.toPar;
       if (day === 14) { const rb = await playDaily(srv, b.token, day, dailyRound(day, day + 50)); tp.b = rb.body.toPar; }
     }
-    srv.setNow(noonOf(18)); // open 17..19; days 14 and 15 are closed (16 can still be submitted)
+    srv.setNow(noonOf(18) - 1000); // days 14-16 are closed; day 17's extra 12 hours run to noon on day 18
     const wk = await srv.call('GET', '/v1/weekly/18/leaderboard', undefined, b.token);
     assert.strictEqual(wk.status, 200);
     assert.strictEqual(wk.body.weekStart, 14);
-    assert.deepStrictEqual(wk.body.closedDays, [14, 15]);
+    assert.deepStrictEqual(wk.body.closedDays, [14, 15, 16]);
+    assert.strictEqual(wk.body.missedDayPenalty, 5);
     const ann = wk.body.entries.find(e => e.name === 'Ann'), ben = wk.body.entries.find(e => e.name === 'Ben');
     assert.strictEqual(ann.played, 3); assert.strictEqual(ann.toPar, tp.a); assert.strictEqual(ann.score, tp.a);
-    assert.strictEqual(ben.played, 1); assert.strictEqual(ben.missed, 1); assert.strictEqual(ben.score, tp.b + 4);
+    assert.strictEqual(ben.played, 1); assert.strictEqual(ben.missed, 2); assert.strictEqual(ben.score, tp.b + 10);
     assert.strictEqual(wk.body.me.name, 'Ben');
     assert.strictEqual(ann.days.length, 7);
     // any day in the week gives the same board
@@ -180,7 +210,7 @@ test('the Back 18: create a challenge, look it up, take it on', async () => {
 });
 
 test('the Back 18 behind the Pro flag, granted by the admin hook', async () => {
-  const srv = await startServer({ nowMs: noonOf(14), back18RequiresPro: true, adminToken: 'secret-admin' });
+  const srv = await startServer({ nowMs: noonOf(14), proRequired: true, adminToken: 'secret-admin' });
   try {
     const a = await srv.player('Ann');
     assert.strictEqual((await srv.call('POST', '/v1/back18', back18Round(13, 1), a.token)).status, 402);

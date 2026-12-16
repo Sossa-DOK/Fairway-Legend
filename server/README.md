@@ -29,7 +29,7 @@ this is a plain long-running process.
 
 ```sh
 cd server
-npm test              # 15 tests, about 2 seconds
+npm test              # 16 tests, about 2 seconds
 npm start             # http://localhost:8787, database in ./fairway.db
 curl localhost:8787/v1/health
 ```
@@ -49,9 +49,9 @@ docker run -p 8787:8787 -v fairway-data:/data fairway-server
 | `DB_FILE` | `fairway.db` | SQLite file. Put it on a persistent disk. |
 | `CORS_ORIGINS` | `*` | Comma-separated origins allowed to call the API, e.g. `https://fairwaylegend.example,https://www.crazygames.com`. |
 | `TRUST_PROXY` | off | Set `1` behind a reverse proxy so rate limits use `X-Forwarded-For`. |
-| `BACK18_REQUIRES_PRO` | off | Set `1` to make the Back 18 answer `402 pro_required` for players without Pro. |
+| `PRO_REQUIRED` | off | Set `1` to keep Pro features (the Back 18 and 12 extra hours to finish the daily round) for Pro players only; others get `402 pro_required`. Off means everyone has them. |
 | `ADMIN_TOKEN` | empty | Enables `POST /v1/admin/players/:id/pro`, the hook a payment webhook would call. |
-| `WEEK_MISSED_PENALTY` | `4` | Strokes over par a missed day counts for on the weekly board. |
+| `WEEK_MISSED_PENALTY` | `5` | Strokes over par a missed day counts for on the weekly board. |
 
 ## Hosting
 
@@ -62,16 +62,19 @@ intended setup (SQLite and the in-memory rate limiter both assume it). Back up t
 
 ## Rules the server applies
 
-- **Days.** Hole numbers follow `core.js`: #1 is 15 Dec 2026 by the player's local date. Because time
-  zones run from UTC−12 to UTC+14, a ranked round can be *started* on the UTC day ±1, and *submitted*
-  until one day after that (so a late finisher in Samoa still counts). Leaderboards for later days are hidden.
+- **Days.** Day #1 is 15 Dec 2026, and ranked days follow the **UTC date with a hard cut-off**: day n runs
+  00:00 to 24:00 UTC (13:00 to 13:00 in New Zealand in summer). A ranked round can only be started on its own
+  UTC day. Leaderboards for later days are hidden. The game currently uses the player's local date
+  (`holeNumberFor`), so it needs to switch to the UTC date when it's wired to the server.
+- **Pro: 12 extra hours.** A round started on its day must be submitted by 24:00 UTC, or by 12:00 UTC the
+  next day for Pro players. A free player who is late gets `402 pro_required`, so the game can offer Pro.
 - **One attempt.** `start` issues one ticket per player per day and never another. If the game sends its
   shots with `progress` as they're played, the final round has to begin with exactly those shots.
 - **Scores.** A hole not finished in 10 strokes is an X and counts 11, the same as the game's score spread.
   Rank ties share a place (1, 2, 2, 4).
 - **Weekly board.** Sum of strokes to par over the week. Each day you missed that can no longer be
-  submitted counts `WEEK_MISSED_PENALTY` (default +4, a double bogey on both holes), so a player can't
-  top the week by playing only their best day. This is a design call for Dan to confirm.
+  submitted (by anyone, Pro included) counts `WEEK_MISSED_PENALTY`, +5 by default (Dan's call), so a player
+  can't top the week by playing only their best day.
 - **Physics version.** A replay whose `physics` differs from `core.js`'s `PHYS_VERSION` is refused with
   `422 physics_mismatch`. When `PHYS_VERSION` changes, deploy the server and the game together.
 
@@ -79,7 +82,7 @@ intended setup (SQLite and the in-memory rate limiter both assume it). Back up t
 
 - **Accounts** are anonymous: a player is a random id and a secret token the game keeps in localStorage.
   Losing it means a new player. Linking to Steam, CrazyGames or email is future work.
-- **Payments.** `BACK18_REQUIRES_PRO` and the admin hook are there, but nothing sells Pro.
+- **Payments.** `PRO_REQUIRED` and the admin hook are there, but nothing sells Pro.
 - **Abandoned rounds.** A started round that's never submitted just doesn't appear. It could be finalised
   from its recorded progress once the day closes.
 - **Cheating by tool use.** Re-simulation proves the shots produce the score, not that a person played

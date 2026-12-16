@@ -12,7 +12,7 @@ and marks your own entry with `"you": true`.
 | --- | --- |
 | 400 | Bad parameter, name or JSON (`bad_param`, `bad_name`, `bad_json`, `bad_progress`) |
 | 401 | Missing or unknown token (`unauthorized`) |
-| 402 | Back 18 needs Pro, only when the server has `BACK18_REQUIRES_PRO=1` (`pro_required`) |
+| 402 | A Pro feature (Back 18, or finishing a round in the 12 extra hours), only when the server has `PRO_REQUIRED=1` (`pro_required`) |
 | 404 | `no_ticket`, `not_played`, `no_challenge`, `not_found` |
 | 409 | `already_played`, `day_closed`, `progress_rewound`, `progress_mismatch` |
 | 422 | The replay failed verification: `physics_mismatch`, `bad_round`, `bad_hole`, `bad_shot`, `unfinished`, `extra_shots` |
@@ -25,16 +25,19 @@ A 422 does not use up the player's ticket, so a client bug can be fixed and the 
 A **shot** is exactly what `core.js` records in `st.shots`: `{ "c": club 0–8, "a": aim 0–1023, "p": power, "e": accuracy −100–100 }`,
 all whole numbers. Power is 0–110 for clubs and 0–1100 (tenths of a percent) for the putter (`c` = 8).
 
-A **day** is the hole number from `FL.holeNumberFor(new Date())`, the same `TODAY` the game uses.
+A **day** is the hole number counted on the UTC date: `Math.floor((Date.now() - Date.UTC(2026, 11, 15)) / 86400000) + 1`.
+(The game's `TODAY` uses the local date today; for ranked play it should use this.)
 
 A **hole result** from the server: `{ "n": day, "slot": 1|2, "par", "strokes", "holed", "penalties", "score" }`.
 `score` is `strokes`, or 11 if the hole wasn't finished (an X).
 
 ## Health
 
-`GET /v1/health` → `{ "ok": true, "physics": "web-3", "utcDay": 2, "openDays": { "min": 1, "max": 3 } }`
+`GET /v1/health` → `{ "ok": true, "physics": "web-3", "utcDay": 2, "dayEndsAt": 1765929600000, "proExtraHours": 12, "proRequired": false }`
 
 Check `physics` against `FL.PHYS_VERSION` on load. If they differ, play unranked and don't submit.
+`utcDay` is today's ranked day. Ranked days follow the UTC date with a hard cut-off at `dayEndsAt`
+(00:00 UTC), so the game should use `utcDay` (or the UTC date) rather than the local date for the ranked round.
 
 ## Players
 
@@ -54,12 +57,18 @@ The game's ranked flow maps onto three calls.
 🔒 `POST /v1/daily/:day/start` → `201` new, or `200` with `"resumed": true` if already started:
 
 ```json
-{ "ticketId": "…", "day": 2, "physics": "web-3", "startedAt": 1765843200000, "resumed": false,
+{ "ticketId": "…", "day": 2, "physics": "web-3", "startedAt": 1765843200000, "deadline": 1765929600000, "resumed": false,
   "progress": [], "week": 1, "par": 7, "holes": [{ "slot": 1, "par": 4 }, { "slot": 2, "par": 3 }] }
 ```
 
 `progress` holds the shots already recorded, one array per hole; a resumed round should replay them with
-`FL.replayRound`. `409 already_played` means the day's round is in; `409 day_closed` means the day isn't open.
+`FL.replayRound`. `409 already_played` means the day's round is in; `409 day_closed` means it isn't that
+day in UTC (new rounds) or the deadline has passed (started rounds).
+
+`deadline` is when this player's round must be in: 00:00 UTC at the end of the day, plus 12 hours for Pro.
+Show it as a countdown. After 00:00 UTC a free player gets `402 pro_required` from `progress` and `submit`
+while the extra 12 hours are still running, which is the moment to offer Pro. Nobody can *start* a day's
+round after that day ends, Pro included.
 
 **2. After every shot (optional, recommended):**
 
@@ -122,12 +131,12 @@ enough real players. Days after the latest open day answer `400`, so tomorrow's 
 ```
 
 Ranked by `score` = `toPar` + `missed` × `missedDayPenalty`. `days` is strokes to par for each day, `null` where
-not played. Only days in `closedDays` (no longer submittable anywhere) count as missed.
+not played. Only days in `closedDays` (past every deadline, Pro included) count as missed, at +5 each by default.
 
 ## The Back 18
 
 A Back 18 is 18 holes: days `start − 8` to `start`, two holes each, in that order (`back18List(start)` in `ui.js`).
-`start` must be at least 9 and no later than yesterday.
+`start` must be at least 9 and no later than yesterday (UTC).
 
 🔒 `POST /v1/back18` — play it and make a challenge
 
@@ -166,6 +175,7 @@ Off unless the server has `ADMIN_TOKEN` set. It's the hook a payment provider's 
 ## Wiring it into the game (sketch)
 
 1. On load: if no token, `POST /v1/players`; keep `{ playerId, token }` in `save.server`. Fetch `/v1/health`.
+   Use its `utcDay` as the ranked day (not the local-date `TODAY`), and show a countdown to `dayEndsAt`.
 2. `startRound('daily', …, true)`: call `start`; if `progress` comes back non-empty, use it in place of `save.ticket.holes`.
 3. Each `takeShot` in a ranked round: `PUT progress` with `save.ticket.holes` (fire and forget).
 4. `finishRound`: `submit`; show `rank`, `players` and `topPercent`; draw the chart from the leaderboard's `spread`

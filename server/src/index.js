@@ -8,8 +8,8 @@ const app = createApp({
   dbFile: env.DB_FILE || 'fairway.db',
   corsOrigins: (env.CORS_ORIGINS || '*').split(',').map(s => s.trim()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
-  back18RequiresPro: env.BACK18_REQUIRES_PRO === '1',
-  weekMissedPenalty: env.WEEK_MISSED_PENALTY !== undefined ? Number(env.WEEK_MISSED_PENALTY) : 4,
+  proRequired: env.PRO_REQUIRED === '1',
+  weekMissedPenalty: env.WEEK_MISSED_PENALTY !== undefined ? Number(env.WEEK_MISSED_PENALTY) : 5,
   adminToken: env.ADMIN_TOKEN || '',
 });
 const port = Number(env.PORT || 8787), host = env.HOST || '0.0.0.0';
