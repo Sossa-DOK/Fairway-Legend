@@ -21,6 +21,7 @@ function makeAccount(x) {
     persist();
     NET.status = 'Online as ' + (r.name || 'Golfer');
     st.acct = r.account || null; st.sessions = null; st.view = 'manage';
+    if (r.account && x.onAccount) x.onAccount(r.account);
     st.msg = note || (r.created ? 'Account made. You\'re signed in.' : r.upgraded ? 'Account made. Your rounds came with you.' : 'Signed in.') +
       (r.guestLeftBehind ? ' Rounds played as a guest on this device stay with that guest.' : '');
     AU.play('select');
@@ -35,7 +36,7 @@ function makeAccount(x) {
   }
   // After connecting: learn whether this device is a guest or an account (older servers lack /v1/account).
   async function refresh() {
-    try { const a = await api('GET', '/v1/account'); st.acct = a; Object.assign(save.net, { email: a.email, guest: a.guest, name: a.name }); persist(); } catch (e) {}
+    try { const a = await api('GET', '/v1/account'); st.acct = a; Object.assign(save.net, { email: a.email, guest: a.guest, name: a.name }); persist(); if (x.onAccount) x.onAccount(a); } catch (e) {}
   }
 
   function section() {
