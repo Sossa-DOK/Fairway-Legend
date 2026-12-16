@@ -45,11 +45,16 @@ button:focus-visible,summary:focus-visible{outline:3px solid var(--gold);outline
 .club small{color:var(--soft);font-size:13px}
 .row button{min-width:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.05;gap:1px}
 .row button small{font-size:11px;color:var(--soft);letter-spacing:.04em;text-transform:uppercase}
-.ctrl.lock .row button,.ctrl.lock .club{opacity:.45}
+.ctrl.lock .row button:not(#swing),.ctrl.lock .club{opacity:.45}
 .ctrl.busy #swing{background:#7a3a33}
 #meter{width:100%;height:auto;aspect-ratio:9/1;image-rendering:pixelated;touch-action:none;cursor:pointer}
 #swing{min-height:56px;font-size:22px;font-weight:700;background:var(--acc);letter-spacing:.02em}
 #swing:hover{background:#ff6656}
+.swingrow #swing{flex:1}
+.row button.spin{background:var(--deep);padding:2px 4px;min-width:84px;max-width:96px;gap:0}
+.spin canvas{width:44px;height:44px;image-rendering:pixelated;touch-action:none;cursor:crosshair}
+.row button.spin small{font-size:10px;text-transform:none;letter-spacing:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.ctrl.lock .spin{opacity:.45}
 .overlay{position:absolute;inset:0;z-index:5;overflow:auto;padding:8px 12px 14px;background:var(--bg)}
 .card{max-width:420px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
 .kick{margin:0;color:var(--gold);font-weight:600}
@@ -228,7 +233,10 @@ body.noshapes .sc td span{border:0!important;box-shadow:none!important}
       <button id="a-right" aria-label="Aim right">▶<small aria-hidden="true">Aim</small></button>
     </div>
     <canvas id="meter" width="360" height="40" aria-label="Swing meter"></canvas>
-    <button id="swing">Swing</button>
+    <div class="row swingrow">
+      <button id="spin-b" class="spin"><canvas id="spin" width="48" height="48" aria-hidden="true"></canvas><small id="spin-l" aria-hidden="true">Centre</small></button>
+      <button id="swing">Swing</button>
+    </div>
   </section>
   <div id="ov" class="overlay" hidden></div>
 </main>
