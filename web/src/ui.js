@@ -239,8 +239,10 @@ function scoreName(s, par, holed) {
   return ({ '-3': 'Albatross', '-2': 'Eagle', '-1': 'Birdie', '0': 'Par', '1': 'Bogey', '2': 'Double bogey', '3': 'Triple bogey' })[d] || ('+' + d);
 }
 function toast(msg, ms) {
-  const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, ms || 2200);
+  const t = $('toast'), was = !t.hidden && !t.classList.contains('out');
+  t.textContent = msg; t.hidden = false; t.classList.remove('out'); clearTimeout(toastTimer);
+  if (!was) { t.classList.remove('in'); void t.offsetWidth; t.classList.add('in'); }
+  toastTimer = setTimeout(() => { t.classList.add('out'); toastTimer = setTimeout(() => { t.hidden = true; t.classList.remove('out'); }, reduced ? 0 : 180); }, ms || 2200);
 }
 function readBreak() {
   const { h, st } = G;
@@ -398,7 +400,7 @@ function loadHole(i) {
   let st = FL.newRound(h);
   if (G.ranked && save.ticket.holes[i]) st = FL.replayRound(n, save.ticket.holes[i], slot);
   G.idx = i; G.h = h; G.st = st; G.art = renderGround(h);
-  mode = 'play'; view = null; paused = false; banner = null; hideOverlay();
+  mode = 'play'; view = null; glide = null; veil = 0; paused = false; banner = null; hideOverlay();
   AU.music(null); AU.ambience(true, h.wind.mph);
   if (st.done) return finishHole();
   setupShot();
@@ -442,7 +444,7 @@ function endAnim() {
   if (!st.done && !wasPutt && res.out === 'stop' && res.lie === T.GREEN) banner = { text: 'ON THE GREEN', t: now, ms: 1200 };
   if (st.done && !st.holed) { toast('Picked up after ' + FL.MAX_STROKES + ' strokes. Scores ' + (FL.MAX_STROKES + 1) + '.', 2600); banner = { text: 'PICKED UP', t: now, ms: 1600 }; }
   if (st.done) { mode = 'wait'; const tok = G; setTimeout(() => { if (mode === 'wait' && G === tok) finishHole(); }, st.holed ? 2200 : 1600); return; }
-  mode = 'play'; view = null;
+  mode = 'play'; startGlide(900);
   setupShot();
 }
 function finishHole() {
@@ -539,8 +541,10 @@ addEventListener('resize', placeOverlay);
 landscape.addEventListener && landscape.addEventListener('change', () => setTimeout(placeOverlay, 50));
 let screen = '';
 function showOverlay(html, name) {
+  const fresh = (name || '') !== screen || $('ov').hidden;
   screen = name || '';
-  $('ov').innerHTML = html; $('ov').hidden = false; placeOverlay(); $('ov').scrollTop = 0;
+  $('ov').innerHTML = html; $('ov').hidden = false;
+  if (fresh) { const o = $('ov'); o.classList.remove('enter'); void o.offsetWidth; o.classList.add('enter'); } // a new screen slides in; a refresh of the same one doesn't placeOverlay(); $('ov').scrollTop = 0;
   document.body.dataset.screen = screen;
   if (!paused) { $('h-hole').textContent = 'Fairway Legend Daily'; $('h-stroke').textContent = ''; $('h-mode').hidden = true; }
   $('h-menu').hidden = screen === 'title' || screen === 'home';
@@ -559,7 +563,7 @@ const dayLabel = n => n >= 1 ? 'Day #' + n : dateLabel(n);
 const backBtn = (act, label) => `<button class="back" data-act="${act || 'home'}">◀ ${label || 'Back'}</button>`;
 function menuMode() {
   // the flyover behind the menus always shows today's first hole
-  paused = false; anim = null; intro = null; meter.phase = 'idle'; banner = null; confetti = [];
+  paused = false; anim = null; intro = null; meter.phase = 'idle'; banner = null; confetti = []; glide = null; veil = 0;
   const h1 = FL.getHole(TODAY, 1);
   if (!homeHole || homeHole.h !== h1) homeHole = { h: h1, st: FL.newRound(h1), art: renderGround(h1) };
   G = { kind: 'home', list: dayList(TODAY), idx: 0, cards: [], h: homeHole.h, st: homeHole.st, art: homeHole.art };
@@ -961,7 +965,7 @@ const MLO = -15, MHI = 110, SPEED = 100 / 0.95; // % per second
 const mpx = p => 18 + (p - MLO) / (MHI - MLO) * 324;
 let assistToldFor = false;
 function swingClick() {
-  if (intro) { intro = null; introEnd = performance.now(); return; }
+  if (intro) { intro = null; introEnd = performance.now(); startGlide(700); return; }
   if (S.assist && mode === 'play' && G && !assistOn() && !assistToldFor) { assistToldFor = true; toast(G.ranked ? 'Timing assist is off in ranked rounds' : 'Timing assist is off in the Back 18', 1800); }
   if (mode !== 'play' || paused) return;
   AU.unlock();
@@ -970,14 +974,14 @@ function swingClick() {
   if (meter.phase === 'idle') { meter = { phase: 'up', p: 0, power: 0, t0: now }; AU.play('tick'); buzz(8); }
   else if (meter.phase === 'up') {
     meter.power = Math.max(1, Math.min(110, Math.round(meter.p)));
-    if (club === PUTTER) { meter.phase = 'idle'; takeShot(puttP(meter.p), 0); return; }
-    meter.phase = 'down'; meter.t0 = now; AU.play('tick'); buzz(8);
+    if (club === PUTTER) { meter.phase = 'idle'; meter.flash = { p: meter.p, t: now }; takeShot(puttP(meter.p), 0); return; }
+    meter.phase = 'down'; meter.t0 = now; meter.flash = { p: meter.power, t: now }; AU.play('tick'); buzz(8);
   } else if (meter.phase === 'down') {
     const p = meter.p;
     const win = assistOn() ? 2.4 : 0.8; // assist: a wider perfect window (practice only)
     let e = Math.abs(p) < win ? 0 : Math.round(-p * 100 / (assistOn() ? 24 : 12));
     e = Math.max(-100, Math.min(100, e));
-    meter.phase = 'idle';
+    meter.phase = 'idle'; meter.flash = { p, t: now, perfect: e === 0 };
     if (e === 0) toast('Perfect strike', 900);
     takeShot(meter.power, e);
   }
@@ -1013,6 +1017,8 @@ function drawMeter() {
   const sp = mode === 'play' && G && S.hint ? suggestedMeter() : null;
   if (sp !== null) { g.fillStyle = '#5ec8ff'; const x = Math.round(mpx(sp)); g.fillRect(x - 3, 0, 7, 2); g.fillRect(x - 2, 2, 5, 2); g.fillRect(x - 1, 4, 3, 3); }
   if (meter.phase === 'down') { g.fillStyle = '#fff'; g.fillRect(Math.round(mpx(meter.power)), 8, 2, 22); }
+  const fl = meter.flash, fa = fl && !reduced ? 1 - (performance.now() - fl.t) / 320 : 0;
+  if (fa > 0) { const x = Math.round(mpx(fl.p)), w = 2 + Math.round((1 - fa) * 8); g.fillStyle = fl.perfect ? 'rgba(255,210,63,' + fa.toFixed(2) + ')' : 'rgba(255,255,255,' + (fa * 0.8).toFixed(2) + ')'; g.fillRect(x - w, 6, w * 2 + 1, 26); }
   if (meter.phase !== 'idle') { g.fillStyle = '#111'; const x = Math.round(mpx(meter.p)); g.fillRect(x - 2, 4, 5, 30); g.fillStyle = '#fff'; g.fillRect(x - 1, 5, 3, 28); }
   const busy = mode !== 'play' || paused || !!intro;
   const lab = busy ? (intro ? 'Skip flyover' : mode === 'anim' || mode === 'wait' ? '…' : isPutt ? 'Putt' : 'Swing')
@@ -1098,11 +1104,11 @@ function render(now) {
     const isPutt = anim ? anim.putt : club === PUTTER;
     const off = isPutt ? 0.6 : 0.95;
     const gp = project(v, gx + gfy * off, gy - gfx * off, 0);
-    if (gp) spr.push({ d: gp.d + 0.05, fn: () => drawGolfer(gp, isPutt) });
+    if (gp && gp.d > 2.2) spr.push({ d: gp.d + 0.05, fn: () => drawGolfer(gp, isPutt) }); // the chase camera passes over him: don't draw him huge
   }
   if (!(G.st.holed && !anim)) {
     const bp = project(v, ball.x, ball.y, ball.z), sp = project(v, ball.x, ball.y, 0);
-    if (bp) spr.push({ d: bp.d, fn: () => drawBall(bp, sp) });
+    if (bp) spr.push({ d: bp.d, fn: () => drawBall(bp, sp, ball.z) });
   }
   if (mode === 'play' && club !== PUTTER) {
     const lf = lieF(), smv = S.hint ? suggestedMeter() : null;
@@ -1127,11 +1133,16 @@ function render(now) {
     cx.fillStyle = 'rgba(255,255,255,0.6)';
     for (const p of anim.trail) { const q = project(v, p[0], p[1], p[2]); if (q) cx.fillRect(Math.round(q.sx), Math.round(q.sy), 1, 1); }
   }
+  drawVeil(mode === 'home' || mode === 'title' || mode === 'result' || mode === 'between' ? homeVeil(now) : veil);
   if (mode !== 'title') { drawMinimap(ball); drawInfo(); }
   drawFx(now);
   if (mode === 'title') drawLogo(now);
 }
-function frameAt(a) { const f = a.res.frames, i = Math.min(Math.floor(a.i), f.length / 3 - 1) * 3; return { x: f[i], y: f[i + 1], z: f[i + 2] }; }
+// ball position between two recorded physics frames (drawing only; the frames themselves are never changed)
+function frameAt(a) {
+  const f = a.res.frames, n = f.length / 3 - 1, fi = Math.min(Math.max(0, a.i), n), i = Math.floor(fi), j = Math.min(n, i + 1), t = fi - i;
+  return { x: f[i * 3] + (f[j * 3] - f[i * 3]) * t, y: f[i * 3 + 1] + (f[j * 3 + 1] - f[i * 3 + 1]) * t, z: f[i * 3 + 2] + (f[j * 3 + 2] - f[i * 3 + 2]) * t };
+}
 function drawFlag(p, now) {
   const k = p.k, pole = Math.max(5, 2.6 * k), x = Math.round(p.sx), y = Math.round(p.sy);
   const cw = Math.max(1, Math.round(0.14 * k));
@@ -1142,9 +1153,15 @@ function drawFlag(p, now) {
   cx.fillStyle = '#ff4d3d';
   for (let i = 0; i < fh; i++) { const w = Math.max(1, Math.round(fw * (1 - i / fh / 1.5))); cx.fillRect(x + 1, Math.round(y - pole) + i + (i > fh / 2 ? wave : 0), w, 1); }
 }
-function drawBall(bp, sp) {
+function drawBall(bp, sp, z) {
   const r = Math.max(1, Math.min(4, Math.round(0.11 * bp.k)));
-  if (sp) { cx.fillStyle = 'rgba(0,0,0,0.35)'; cx.fillRect(Math.round(sp.sx - r / 2), Math.round(sp.sy - r / 4), r + 1, Math.max(1, Math.round(r / 2))); }
+  if (sp) {
+    // the shadow sits on the ground under the ball: sized by its own distance, smaller and fainter as the ball climbs
+    const hz = Math.min(1, (z || 0) / 30), sr = Math.max(1, Math.min(5, Math.round(0.13 * sp.k * (1 - hz * 0.5))));
+    cx.fillStyle = 'rgba(0,0,0,' + (0.38 - hz * 0.22).toFixed(2) + ')';
+    cx.fillRect(Math.round(sp.sx - sr / 2), Math.round(sp.sy - sr / 4), sr + 1, Math.max(1, Math.round(sr / 2)));
+    if (sr >= 3) cx.fillRect(Math.round(sp.sx - sr / 2) + 1, Math.round(sp.sy - sr / 4) - 1, sr - 1, 1);
+  }
   const x = Math.round(bp.sx - r / 2), y = Math.round(bp.sy - r);
   if (r <= 1) { cx.fillStyle = '#20302a'; cx.fillRect(x - 1, y, 3, 1); cx.fillRect(x, y - 1, 1, 3); }
   cx.fillStyle = '#ffffff'; cx.fillRect(x, y, r, r);
@@ -1166,7 +1183,7 @@ function drawGolfer(p, isPutt) {
   const k = p.k, X = p.sx, Y = p.sy;
   const P = (x, y) => [X + x * k, Y - y * k];
   let frac = 0, thru = 0;
-  if (anim && follow > 0) thru = Math.min(1, follow);
+  if (anim && follow > 0) thru = easeOut(Math.min(1, follow));
   else if (meter.phase === 'up') frac = Math.min(1.1, meter.p / 100);
   else if (meter.phase === 'down') frac = Math.max(0, meter.p / Math.max(1, meter.power)) * Math.min(1.1, meter.power / 100);
   let th, dl;
@@ -1285,12 +1302,21 @@ function drawFx(now) {
   if (banner) {
     const age = now - banner.t;
     if (age > banner.ms) { banner = null; return; }
-    const slide = reduced ? 0 : Math.max(0, 1 - age / 180), x = SW / 2 - slide * SW;
+    // the band opens, the text springs in from the left with a small overshoot, then leaves to the right
+    const IN = 320, OUT = 220, left = banner.ms - age;
+    let slide = 0, open = 1;
+    if (!reduced) {
+      if (age < IN) { const t = age / IN, c = 1.9; slide = -(1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2)) + 1; open = Math.min(1, age / 120); }
+      else if (left < OUT) { const t = 1 - left / OUT; slide = -t * t * t; open = Math.min(1, left / 120); }
+    }
+    const x = Math.round(SW / 2 - slide * SW), bh = banner.sub ? 44 : 32, mid = 84 + bh / 2, hh = Math.max(2, Math.round(bh / 2 * open));
     cx.textAlign = 'center'; cx.textBaseline = 'middle';
-    cx.fillStyle = 'rgba(10,36,24,0.72)'; cx.fillRect(0, 84, SW, banner.sub ? 44 : 32);
-    cx.fillStyle = banner.gold ? '#ffd23f' : '#ff4d3d'; cx.fillRect(0, 84, SW, 2); cx.fillRect(0, (banner.sub ? 126 : 114), SW, 2);
-    outlined(banner.text, x, 100, 20, banner.gold ? '#ffd23f' : '#ffffff');
-    if (banner.sub) outlined(banner.sub, x, 118, 10, '#cfe3d4', 600);
+    cx.fillStyle = 'rgba(10,36,24,0.72)'; cx.fillRect(0, mid - hh, SW, hh * 2);
+    cx.fillStyle = banner.gold ? '#ffd23f' : '#ff4d3d'; cx.fillRect(0, mid - hh, SW, 2); cx.fillRect(0, mid + hh - 2, SW, 2);
+    if (open > 0.6) {
+      outlined(banner.text, x, 100, 20, banner.gold ? '#ffd23f' : '#ffffff');
+      if (banner.sub) outlined(banner.sub, x + Math.round(slide * 40), 118, 10, '#cfe3d4', 600);
+    }
     cx.textBaseline = 'top'; cx.textAlign = 'left';
   }
 }
@@ -1317,8 +1343,75 @@ function flyView(h, u) {
   const a = u >= 1 ? FL.iatan2(h.pin.x - x, h.pin.y - y) : FL.iatan2(h.centerX(ahead) - x, ahead - y);
   return { x, y: y + 30, z: 16, a, f: 170, hy: 70, near: 16 }; // near: the flyover starts in the trees behind the tee, so skip trees right by the camera
 }
-function homeView(now) { return flyView(G.h, (now / 7000) % 1.3); }
+const HOME_MS = 7600, HOME_U = 1.3;
+// the menu flyover: ease along the hole, rest on the green, then fade and start again (no jump cut)
+function homeView(now) { const p = (now / HOME_MS) % HOME_U; return flyView(G.h, p < 1 ? easeInOut(p) : p); }
+function homeVeil(now) { if (reduced) return 0; const p = (now / HOME_MS) % HOME_U; return p > HOME_U - 0.06 ? (p - HOME_U + 0.06) / 0.06 : p < 0.05 ? 1 - p / 0.05 : 0; }
+// dithered fade to the deep green, 16 steps of a 4x4 Bayer pattern (cheap: one pattern fill)
+const VEIL_PAT = [];
+function drawVeil(a) {
+  const n = Math.round(Math.max(0, Math.min(1, a)) * 16); if (!n) return;
+  if (!VEIL_PAT[n]) VEIL_PAT[n] = cx.createPattern(sprite(4, 4, g => { g.fillStyle = '#0a2418'; for (let i = 0; i < 16; i++) if (BAYER[i] < n) g.fillRect(i & 3, i >> 2, 1, 1); }), 'repeat');
+  cx.fillStyle = VEIL_PAT[n]; cx.fillRect(0, 0, SW, SH);
+}
 function lerpA(a, b, k) { const d = ((b - a) % 1024 + 1536) % 1024 - 512; return a + d * k; }
+// Camera moves. All of this is drawing only: it reads the recorded flight and never feeds back into a shot.
+const easeInOut = t => t < 0.5 ? 4 * t * t * t : 1 - (2 - 2 * t) * (2 - 2 * t) * (2 - 2 * t) / 2;
+const easeOut = t => 1 - (1 - t) * (1 - t) * (1 - t);
+const angTo = (dx, dy) => Math.atan2(dx, -dy) / TAU * 1024;
+// glide: ease the camera from where it is now to the live target view; a long move (a drop back on the
+// tee after out of bounds, say) is a quick dithered fade instead, as a cart ride would be in a 16-bit game
+let glide = null, veil = 0;
+function startGlide(ms) { glide = reduced || !view ? null : { from: { ...view }, t0: performance.now(), ms, cut: null }; }
+function glideView(target, now) {
+  if (!glide) return target;
+  const g = glide, f = g.from;
+  if (g.cut === null) { const dx = target.x - f.x, dy = target.y - f.y; g.cut = Math.sqrt(dx * dx + dy * dy) > 70; if (g.cut) g.ms = 640; }
+  const k = (now - g.t0) / g.ms;
+  if (k >= 1) { glide = null; veil = 0; return target; }
+  if (g.cut) { veil = 1 - Math.abs(k * 2 - 1); return k < 0.5 ? f : target; }
+  const e = easeInOut(k), m = (a, b) => a + (b - a) * e;
+  return { x: m(f.x, target.x), y: m(f.y, target.y), z: m(f.z, target.z), a: lerpA(f.a, target.a, e), f: m(f.f, target.f), hy: Math.round(m(f.hy, target.hy)), near: m(f.near || 1.5, target.near || 1.5) };
+}
+// Shot camera, as in 16-bit golf games: the tee camera tilts up to keep the ball in sight, then (on
+// longer shots) a quick dithered cut to a camera behind where the ball will land, which turns to
+// follow the bounce and roll. Landing spot and timing come from the recorded flight.
+function shotCam(a) {
+  const f = a.res.frames, n = f.length / 3;
+  let land = n - 1, apex = 0;
+  for (let i = 1; i < n; i++) { if (f[i * 3 + 2] > f[apex * 3 + 2]) apex = i; if (f[i * 3 + 2] <= 0.001 && f[i * 3 - 1] > 0.001) { land = i; break; } }
+  const lx = f[land * 3], ly = f[land * 3 + 1], cdx = lx - a.from.x, cdy = ly - a.from.y, carry = Math.sqrt(cdx * cdx + cdy * cdy);
+  const ex = a.res.x - a.from.x, ey = a.res.y - a.from.y, L = Math.sqrt(ex * ex + ey * ey) || 1, ux = ex / L, uy = ey / L;
+  const lead = Math.round(0.75 * 60 * a.speed); // cut this long (in playback) before the ball lands
+  const cutAt = carry > 75 ? Math.max(apex, land - lead) : Infinity;
+  const back = Math.min(30, 14 + carry * 0.06), cx0 = lx - ux * back, cy0 = ly - uy * back;
+  return { cutAt, cut: null, hy: a.view.hy, a: a.view.a, land: { x: cx0, y: cy0, z: 4.2, a: angTo(lx - cx0, ly - cy0), f: 170, hy: 74, near: 3 } };
+}
+function chaseView(a, b, dt) {
+  const c = a.cam || (a.cam = shotCam(a));
+  const now = performance.now();
+  if (!c.cut && a.i >= c.cutAt) c.cut = { t0: now, ms: reduced ? 0 : 300, v: { ...c.land } };
+  if (c.cut) {
+    const k = c.cut.ms ? (now - c.cut.t0) / c.cut.ms : 1;
+    veil = k < 1 ? 1 - Math.abs(k * 2 - 1) : 0;
+    if (k < 0.5) return { ...a.view, a: c.a, hy: Math.round(c.hy) };
+    const v = c.cut.v;
+    if (!reduced) { // turn to follow the ball, and roll along behind it if it runs a long way
+      const look = angTo(b.x - v.x, b.y - v.y), dx = b.x - v.x, dy = b.y - v.y, d = Math.sqrt(dx * dx + dy * dy);
+      const yaw = v.a / 1024 * TAU, ahead = dx * Math.sin(yaw) - dy * Math.cos(yaw);
+      if (d > 3 && ahead > d * 0.5) v.a = lerpA(v.a, look, 1 - Math.exp(-5 * dt)); // the ball comes in over the camera: wait till it's in front
+      if (d > 24 && ahead > 0) { const m = (d - 24) / d * (1 - Math.exp(-3 * dt)); v.x += dx * m; v.y += dy * m; }
+    }
+    return v;
+  }
+  if (reduced) return a.view;
+  // tee camera: tilt up (horizon down) as the ball climbs, and turn a little if it curves away
+  const dx = b.x - a.view.x, dy = b.y - a.view.y, d = Math.sqrt(dx * dx + dy * dy);
+  const want = d > 1 ? 76 + Math.max(0, Math.min(60, (b.z - a.view.z) * a.view.f / d - 50)) : 76;
+  c.hy += (want - c.hy) * (1 - Math.exp(-8 * dt));
+  if (d > 20) c.a = lerpA(c.a, angTo(dx, dy), 1 - Math.exp(-3 * dt));
+  return { ...a.view, a: c.a, hy: Math.round(c.hy) };
+}
 
 // ---------- loop ----------
 let last = 0, cdLast = 0;
@@ -1363,9 +1456,9 @@ function frame(now) {
     if (mode === 'home' || mode === 'result' || mode === 'between' || mode === 'title') view = homeView(now);
     else if (paused) { /* hold the view */ }
     else if (intro && mode === 'play') {
-      intro.t += dt / 3;
-      view = flyView(G.h, intro.t * 1.15);
-      if (intro.t >= 1) { intro = null; introEnd = now; view = null; banner = { text: 'HOLE ' + (G.idx + 1), sub: 'PAR ' + G.h.par + ' · ' + G.h.len + ' YDS', t: now, ms: 1400 }; }
+      intro.t += dt / 3.2;
+      view = flyView(G.h, easeInOut(Math.min(1, intro.t)) * 1.15);
+      if (intro.t >= 1) { intro = null; introEnd = now; startGlide(1100); banner = { text: 'HOLE ' + (G.idx + 1), sub: 'PAR ' + G.h.par + ' · ' + G.h.len + ' YDS', t: now, ms: 1400 }; }
       hud();
     }
     else if (anim) {
@@ -1375,15 +1468,16 @@ function frame(now) {
       anim.i += anim.speed * dt * 60;
       const b = frameAt(anim);
       if (!anim.putt && (anim.tick = (anim.tick || 0) + 1) % 2 === 0) { anim.trail.push([b.x, b.y, b.z]); if (anim.trail.length > 80) anim.trail.shift(); }
-      shotSounds(b);
-      view = anim.view;
+      shotSounds(anim.putt ? b : frameAt({ res: anim.res, i: Math.floor(anim.i) }));
+      view = anim.putt ? anim.view : chaseView(anim, b, dt);
       if (anim.i >= f.length / 3) {
         if (!anim.ended) { anim.ended = true; if (anim.res.out === 'holed') AU.play('cup'); }
         hold += dt; if (hold > (anim.res.out === 'holed' ? 1.1 : 0.9)) endAnim();
       }
     } else if (mode === 'play') {
       const target = addressView(G.st.x, G.st.y, aim, club === PUTTER);
-      if (!view || view.f !== target.f) view = target;
+      if (!view) view = target;
+      else if (glide || view.f !== target.f || view.hy !== target.hy || Math.abs(view.z - target.z) > 0.05) { if (!glide) startGlide(club === PUTTER || view.f !== target.f ? 550 : 700); view = glideView(target, now); }
       else { const k = reduced ? 1 : 1 - Math.pow(0.0005, dt); view = { ...target, a: lerpA(view.a, target.a, k), x: view.x + (target.x - view.x) * k, y: view.y + (target.y - view.y) * k }; }
       hud();
     }
