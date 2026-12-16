@@ -6,7 +6,7 @@ const { normCode } = require('../src/app');
 const { startServer, dailyRound, back18Round, noonOf } = require('./helpers');
 
 async function playDaily(srv, token, day, round) {
-  const st = await srv.call('POST', `/v1/daily/${day}/start`, undefined, token);
+  const st = await srv.call('POST', `/v1/daily/${day}/start`, { tz: 0 }, token);
   assert.ok(st.status === 201 || st.status === 200, JSON.stringify(st.body));
   return srv.call('POST', `/v1/daily/${day}/submit`, { ticketId: st.body.ticketId, ...round }, token);
 }
@@ -15,10 +15,11 @@ test('health and day info', async () => {
   const srv = await startServer();
   try {
     const h = await srv.call('GET', '/v1/health');
-    assert.deepStrictEqual(h.body, { ok: true, physics: FL.PHYS_VERSION, utcDay: 10, dayEndsAt: noonOf(10) + 12 * 3600e3, proExtraHours: 12, proRequired: false });
+    assert.deepStrictEqual(h.body, { ok: true, physics: FL.PHYS_VERSION, serverTime: noonOf(10), newestDay: 11, tzRange: [-720, 840], proExtraHours: 12, proRequired: false });
     const d = await srv.call('GET', '/v1/daily/10');
     assert.strictEqual(d.body.par, FL.getHole(10, 1).par + FL.getHole(10, 2).par);
-    assert.strictEqual((await srv.call('GET', '/v1/daily/11')).status, 400); // tomorrow stays hidden
+    assert.strictEqual((await srv.call('GET', '/v1/daily/11')).status, 200); // already 01:00 on day 11 at UTC+13
+    assert.strictEqual((await srv.call('GET', '/v1/daily/12')).status, 400); // nobody has reached day 12
     assert.strictEqual((await srv.call('GET', '/v1/nope')).status, 404);
     assert.strictEqual((await srv.call('DELETE', '/v1/health')).status, 405);
   } finally { await srv.close(); }
@@ -51,7 +52,7 @@ test('daily round: one ranked attempt, verified, ranked', async () => {
     await playDaily(srv, c.token, 10, rc);
 
     // second attempt is refused, at start and at submit
-    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', undefined, a.token)).body.error, 'already_played');
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', { tz: 0 }, a.token)).body.error, 'already_played');
 
     const lb = await srv.call('GET', '/v1/daily/10/leaderboard', undefined, b.token);
     assert.strictEqual(lb.status, 200);
@@ -78,13 +79,14 @@ test('daily round: ticket rules and progress cannot be rewound', async () => {
     // no ticket
     assert.strictEqual((await srv.call('POST', '/v1/daily/10/submit', { ticketId: 'x', ...round }, p.token)).status, 404);
     // day not open
-    // only today's UTC day can be started
-    assert.strictEqual((await srv.call('POST', '/v1/daily/9/start', undefined, p.token)).body.error, 'day_closed');
-    assert.strictEqual((await srv.call('POST', '/v1/daily/11/start', undefined, p.token)).body.error, 'day_closed');
+    // only the player's own local day can be started
+    assert.strictEqual((await srv.call('POST', '/v1/daily/9/start', { tz: 0 }, p.token)).body.error, 'day_closed');
+    assert.strictEqual((await srv.call('POST', '/v1/daily/11/start', { tz: 0 }, p.token)).body.error, 'day_closed');
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', {}, p.token)).body.error, 'bad_tz');
 
-    const st = await srv.call('POST', '/v1/daily/10/start', undefined, p.token);
+    const st = await srv.call('POST', '/v1/daily/10/start', { tz: 0 }, p.token);
     assert.strictEqual(st.status, 201);
-    const again = await srv.call('POST', '/v1/daily/10/start', undefined, p.token);
+    const again = await srv.call('POST', '/v1/daily/10/start', { tz: 0 }, p.token);
     assert.strictEqual(again.status, 200);
     assert.strictEqual(again.body.resumed, true);
     assert.strictEqual(again.body.ticketId, st.body.ticketId);
@@ -95,7 +97,7 @@ test('daily round: ticket rules and progress cannot be rewound', async () => {
     const redo = [h1[0], { ...h1[1], p: h1[1].p - 1 }];
     assert.strictEqual((await srv.call('PUT', '/v1/daily/10/progress', { ticketId: t, holes: [redo] }, p.token)).body.error, 'progress_rewound');
     // the resume answer hands back what was recorded
-    assert.deepStrictEqual((await srv.call('POST', '/v1/daily/10/start', undefined, p.token)).body.progress, [h1.slice(0, 2)]);
+    assert.deepStrictEqual((await srv.call('POST', '/v1/daily/10/start', { tz: 0 }, p.token)).body.progress, [h1.slice(0, 2)]);
     // a final round that differs from recorded progress is refused
     const other = dailyRound(10, 77);
     if (JSON.stringify(other.holes[0].shots.slice(0, 2)) !== JSON.stringify(h1.slice(0, 2))) {
@@ -111,27 +113,49 @@ test('daily round: ticket rules and progress cannot be rewound', async () => {
   } finally { await srv.close(); }
 });
 
-test('daily round: hard UTC cut-off, 12 extra hours to finish for Pro', async () => {
-  const H = 3600e3, endOf10 = noonOf(10) + 12 * H;
-  const srv = await startServer({ proRequired: true, adminToken: 'secret-admin' });
+test('daily round: the day follows the player\'s local midnight', async () => {
+  const H = 3600e3, M = 60e3;
+  const srv = await startServer(); // 12:00 UTC on day 10
+  try {
+    const nz = await srv.player('Kiwi'), hi = await srv.player('Hawaii'), x = await srv.player('X');
+    // UTC+13: it's 01:00 on day 11 there, so day 11 is open and day 10 has gone
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', { tz: 780 }, nz.token)).body.error, 'day_closed');
+    const tn = await srv.call('POST', '/v1/daily/11/start', { tz: 780 }, nz.token);
+    assert.strictEqual(tn.status, 201);
+    assert.strictEqual(tn.body.tz, 780);
+    assert.strictEqual(tn.body.deadline, noonOf(11) + 12 * H - 780 * M + 12 * H); // local midnight + 12 h (Pro is free while the switch is off)
+    // UTC-10: 02:00 on day 10
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', { tz: -600 }, hi.token)).status, 201);
+    // offsets that don't exist are refused
+    for (const tz of [900, -780, 7, '0', null]) assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', { tz }, x.token)).body.error, 'bad_tz', String(tz));
+    // the X-FL-TZ header works in place of tz in the body
+    assert.strictEqual((await srv.call('POST', '/v1/daily/11/start', {}, x.token, { 'X-FL-TZ': '+780' })).body.tz, 780);
+    // the offset is fixed when the round starts: resuming ignores a new one
+    assert.strictEqual((await srv.call('POST', '/v1/daily/11/start', { tz: -720 }, nz.token)).body.tz, 780);
+  } finally { await srv.close(); }
+});
+
+test('daily round: cut-off at local midnight, 12 extra hours to finish for Pro', async () => {
+  const H = 3600e3, M = 60e3, tz = 780, endOf10 = noonOf(10) + 12 * H - tz * M; // midnight ending day 10 at UTC+13
+  const srv = await startServer({ nowMs: endOf10 - 2 * H, proRequired: true, adminToken: 'secret-admin' });
   try {
     const free = await srv.player('Free'), pro = await srv.player('Pro'), late = await srv.player('Late');
     assert.strictEqual((await srv.call('POST', `/v1/admin/players/${pro.playerId}/pro`, {}, 'secret-admin')).status, 200);
-    const tf = (await srv.call('POST', '/v1/daily/10/start', undefined, free.token)).body;
-    const tp = (await srv.call('POST', '/v1/daily/10/start', undefined, pro.token)).body;
+    const tf = (await srv.call('POST', '/v1/daily/10/start', { tz }, free.token)).body;
+    const tp = (await srv.call('POST', '/v1/daily/10/start', { tz }, pro.token)).body;
     assert.strictEqual(tf.deadline, endOf10);
     assert.strictEqual(tp.deadline, endOf10 + 12 * H);
     const round = dailyRound(10, 4);
 
-    srv.setNow(endOf10 + 1 * H); // 01:00 UTC the next day
+    srv.setNow(endOf10 + 1 * H); // 01:00 the next local day
     // nobody can start yesterday's round, Pro included
-    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', undefined, late.token)).body.error, 'day_closed');
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', { tz }, late.token)).body.error, 'day_closed');
     // a free player missed the cut-off; the answer says Pro would have had time
     const f = await srv.call('POST', '/v1/daily/10/submit', { ticketId: tf.ticketId, ...round }, free.token);
     assert.strictEqual(f.status, 402); assert.strictEqual(f.body.error, 'pro_required');
     assert.strictEqual((await srv.call('PUT', '/v1/daily/10/progress', { ticketId: tf.ticketId, holes: [] }, free.token)).status, 402);
     // Pro can resume and finish
-    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', undefined, pro.token)).body.resumed, true);
+    assert.strictEqual((await srv.call('POST', '/v1/daily/10/start', { tz }, pro.token)).body.resumed, true);
     assert.strictEqual((await srv.call('POST', '/v1/daily/10/submit', { ticketId: tp.ticketId, ...round }, pro.token)).status, 201);
 
     srv.setNow(endOf10 + 12 * H); // the extra time is over for everyone
@@ -139,12 +163,11 @@ test('daily round: hard UTC cut-off, 12 extra hours to finish for Pro', async ()
     assert.strictEqual(f2.body.error, 'day_closed');
   } finally { await srv.close(); }
 });
-
 test('with the Pro switch off, everyone gets the extra 12 hours', async () => {
   const srv = await startServer();
   try {
     const p = await srv.player('Dan');
-    const t = (await srv.call('POST', '/v1/daily/10/start', undefined, p.token)).body;
+    const t = (await srv.call('POST', '/v1/daily/10/start', { tz: 0 }, p.token)).body;
     srv.setNow(noonOf(11) - 1000); // 11:59:59 UTC the next day
     assert.strictEqual((await srv.call('POST', '/v1/daily/10/submit', { ticketId: t.ticketId, ...dailyRound(10) }, p.token)).status, 201);
   } finally { await srv.close(); }

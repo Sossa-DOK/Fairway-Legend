@@ -71,13 +71,14 @@ function createApp(opts = {}) {
     return { day: n, week: days.weekStart(n), par: h1.par + h2.par, holes: [{ slot: 1, par: h1.par }, { slot: 2, par: h2.par }] };
   }
   const hasPro = p => !cfg.proRequired || !!p.pro;
-  // Latest time a round for day n can still be played and submitted by this player.
-  const deadline = (n, p) => days.dayEndMs(n) + (p && hasPro(p) ? days.PRO_EXTRA_MS : 0);
-  function checkOpen(n, p, now) {
-    if (now >= deadline(n, p)) {
-      const proLate = !hasPro(p) && now < days.dayEndMs(n) + days.PRO_EXTRA_MS;
+  // Latest time this ticket's round can still be played and submitted: the end of the player's
+  // local day, plus the Pro extra time.
+  const deadline = (t, p) => days.localDayEnd(t.day, t.tz) + (hasPro(p) ? days.PRO_EXTRA_MS : 0);
+  function checkOpen(t, p, now) {
+    if (now >= deadline(t, p)) {
+      const proLate = !hasPro(p) && now < days.localDayEnd(t.day, t.tz) + days.PRO_EXTRA_MS;
       throw new HttpError(proLate ? 402 : 409, proLate ? 'pro_required' : 'day_closed',
-        proLate ? `Day ${n} ended at 00:00 UTC. Pro players get 12 more hours to finish` : `Day ${n} is closed`);
+        proLate ? `Day ${t.day} ended at your midnight. Pro players get 12 more hours to finish` : `Day ${t.day} is closed`);
     }
   }
   function standing(day, total) {
@@ -96,8 +97,7 @@ function createApp(opts = {}) {
   const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
 
   route('GET', '/v1/health', ({ now }) => {
-    const d = days.utcHoleNumber(now);
-    return { ok: true, physics: FL.PHYS_VERSION, utcDay: d, dayEndsAt: days.dayEndMs(d), proExtraHours: days.PRO_EXTRA_MS / 3600e3, proRequired: cfg.proRequired };
+    return { ok: true, physics: FL.PHYS_VERSION, serverTime: now, newestDay: days.newestDay(now), tzRange: [days.MIN_TZ, days.MAX_TZ], proExtraHours: days.PRO_EXTRA_MS / 3600e3, proRequired: cfg.proRequired };
   });
 
   route('POST', '/v1/players', ({ body, now }) => {
@@ -115,29 +115,35 @@ function createApp(opts = {}) {
 
   // Daily round: start (ticket) -> progress (optional, after every shot) -> submit
   route('GET', '/v1/daily/:day', ({ params, now }) => {
-    const n = intParam(params.day, 'day', 1, days.utcHoleNumber(now));
+    const n = intParam(params.day, 'day', 1, days.newestDay(now));
     return dayInfo(n);
   });
-  route('POST', '/v1/daily/:day/start', ({ req, params, now }) => {
-    const p = auth(req), today = days.utcHoleNumber(now);
+  route('POST', '/v1/daily/:day/start', ({ req, params, body, now }) => {
+    const p = auth(req);
     const n = intParam(params.day, 'day', 1, 1e6);
     if (s.round.get(p.id, n)) throw new HttpError(409, 'already_played', 'You have already played this day');
     let t = s.ticket.get(p.id, n), resumed = !!t;
-    // A new round can only start on its own UTC day; a started one can be resumed until its deadline.
-    if (t) checkOpen(n, p, now);
-    else if (n !== today) throw new HttpError(409, 'day_closed', `Today is day ${today} (UTC). Day ${n} is not open`);
-    if (!t) {
-      s.insertTicket.run(crypto.randomUUID(), p.id, n, FL.PHYS_VERSION, now);
+    // A new round can only start on the player's own local day; a started one can be resumed until
+    // its deadline, which is fixed by the offset given at the start.
+    if (t) checkOpen(t, p, now);
+    else {
+      // offset from the body's tz, or else the X-FL-TZ header
+      const hdr = req.headers['x-fl-tz'];
+      const tz = body.tz !== undefined ? body.tz : (hdr !== undefined && /^[+-]?\d+$/.test(hdr) ? Number(hdr) : undefined);
+      if (!days.isTz(tz)) throw bad('bad_tz', `Send tz (or X-FL-TZ): the UTC offset in minutes, a multiple of 15 from ${days.MIN_TZ} to ${days.MAX_TZ}`);
+      const today = days.localDay(now, tz);
+      if (n !== today) throw new HttpError(409, 'day_closed', `At UTC${tz < 0 ? '-' : '+'}${Math.abs(tz) / 60} it is day ${today}. Day ${n} is not open`);
+      s.insertTicket.run(crypto.randomUUID(), p.id, n, FL.PHYS_VERSION, tz, now);
       t = s.ticket.get(p.id, n);
     }
-    return [resumed ? 200 : 201, { ticketId: t.id, day: n, physics: t.physics, startedAt: t.started_at, deadline: deadline(n, p), progress: JSON.parse(t.progress), resumed, ...dayInfo(n) }];
+    return [resumed ? 200 : 201, { ticketId: t.id, day: n, physics: t.physics, startedAt: t.started_at, tz: t.tz, deadline: deadline(t, p), progress: JSON.parse(t.progress), resumed, ...dayInfo(n) }];
   });
   route('PUT', '/v1/daily/:day/progress', ({ req, params, body, now }) => {
     const p = auth(req), n = intParam(params.day, 'day', 1, 1e6);
     const t = s.ticket.get(p.id, n);
     if (!t || t.id !== body.ticketId) throw new HttpError(404, 'no_ticket', 'No ticket for this day; call start first');
     if (s.round.get(p.id, n)) throw new HttpError(409, 'already_played', 'This round is already submitted');
-    checkOpen(n, p, now);
+    checkOpen(t, p, now);
     const holes = body.holes;
     if (!Array.isArray(holes) || holes.length > 2 || !holes.every(h => Array.isArray(h) && h.length <= FL.MAX_STROKES)) throw bad('bad_progress', 'holes must be up to two arrays of shots');
     const old = JSON.parse(t.progress);
@@ -155,7 +161,7 @@ function createApp(opts = {}) {
     if (!t || t.id !== body.ticketId) throw new HttpError(404, 'no_ticket', 'No ticket for this day; call start first');
     const prev = s.round.get(p.id, n);
     if (prev) throw new HttpError(409, 'already_played', 'This round is already submitted', roundOut(prev));
-    checkOpen(n, p, now);
+    checkOpen(t, p, now);
     const c = verifyDaily(n, body);
     const prog = JSON.parse(t.progress);
     prog.forEach((shots, i) => {
@@ -172,7 +178,7 @@ function createApp(opts = {}) {
     return roundOut(r);
   });
   route('GET', '/v1/daily/:day/leaderboard', ({ req, params, query, now }) => {
-    const n = intParam(params.day, 'day', 1, days.utcHoleNumber(now));
+    const n = intParam(params.day, 'day', 1, days.newestDay(now));
     const limit = query.limit ? intParam(query.limit, 'limit', 1, 200) : 50;
     const offset = query.offset ? intParam(query.offset, 'offset', 0, 1e7) : 0;
     const me = auth(req, false);
@@ -184,12 +190,12 @@ function createApp(opts = {}) {
   });
 
   route('GET', '/v1/weekly/:day/leaderboard', ({ req, params, query, now }) => {
-    const n = intParam(params.day, 'day', 1, days.utcHoleNumber(now)), wk = days.weekStart(n);
+    const n = intParam(params.day, 'day', 1, days.newestDay(now)), wk = days.weekStart(n);
     const limit = query.limit ? intParam(query.limit, 'limit', 1, 200) : 50;
     const me = auth(req, false);
     // A day is closed once nobody, Pro included, can still submit it; missed closed days cost the penalty.
     const weekDays = []; for (let d = wk; d < wk + 7; d++) weekDays.push(d);
-    const closed = weekDays.filter(d => d >= 1 && now >= days.dayEndMs(d) + days.PRO_EXTRA_MS);
+    const closed = weekDays.filter(d => d >= 1 && days.closedForAll(d, now));
     const by = new Map();
     for (const r of s.weekRounds.all(wk)) {
       let e = by.get(r.player_id);
@@ -223,7 +229,7 @@ function createApp(opts = {}) {
     return { code, start, days: [start - 8, start], owner: c.owner_name, createdAt: c.created_at, players: entries.length, entries };
   }
   function back18Start(v, now) {
-    const max = days.utcHoleNumber(now) - 1; // every day in it must be over
+    let max = days.newestDay(now); while (max >= 1 && now < days.localDayEnd(max, days.MIN_TZ)) max--; // every day in it must be over in every time zone
     return intParam(v, 'start', 9, max);
   }
   route('POST', '/v1/back18', ({ req, body, now }) => {
@@ -270,7 +276,7 @@ function createApp(opts = {}) {
     if (any) res.setHeader('Access-Control-Allow-Origin', '*');
     else if (origin && cfg.corsOrigins.includes(origin)) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-FL-TZ');
     res.setHeader('Access-Control-Max-Age', '86400');
   }
   function send(res, status, obj) {

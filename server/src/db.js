@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   player_id   TEXT NOT NULL REFERENCES players(id),
   day         INTEGER NOT NULL,
   physics     TEXT NOT NULL,
+  tz          INTEGER NOT NULL,            -- player's UTC offset in minutes when they started
   progress    TEXT NOT NULL DEFAULT '[]',  -- shots reported so far, per hole
   started_at  INTEGER NOT NULL,
   UNIQUE (player_id, day)
@@ -68,7 +69,7 @@ function openDb(file) {
     setPro: q('UPDATE players SET pro = ? WHERE id = ?'),
 
     ticket: q('SELECT * FROM tickets WHERE player_id = ? AND day = ?'),
-    insertTicket: q('INSERT INTO tickets (id, player_id, day, physics, started_at) VALUES (?, ?, ?, ?, ?)'),
+    insertTicket: q('INSERT INTO tickets (id, player_id, day, physics, tz, started_at) VALUES (?, ?, ?, ?, ?, ?)'),
     setProgress: q('UPDATE tickets SET progress = ? WHERE id = ?'),
 
     round: q('SELECT * FROM daily_rounds WHERE player_id = ? AND day = ?'),

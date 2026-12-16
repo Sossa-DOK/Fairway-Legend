@@ -29,7 +29,7 @@ this is a plain long-running process.
 
 ```sh
 cd server
-npm test              # 16 tests, about 2 seconds
+npm test              # 17 tests, about 2 seconds
 npm start             # http://localhost:8787, database in ./fairway.db
 curl localhost:8787/v1/health
 ```
@@ -62,12 +62,13 @@ intended setup (SQLite and the in-memory rate limiter both assume it). Back up t
 
 ## Rules the server applies
 
-- **Days.** Day #1 is 15 Dec 2026, and ranked days follow the **UTC date with a hard cut-off**: day n runs
-  00:00 to 24:00 UTC (13:00 to 13:00 in New Zealand in summer). A ranked round can only be started on its own
-  UTC day. Leaderboards for later days are hidden. The game currently uses the player's local date
-  (`holeNumberFor`), so it needs to switch to the UTC date when it's wired to the server.
-- **Pro: 12 extra hours.** A round started on its day must be submitted by 24:00 UTC, or by 12:00 UTC the
-  next day for Pro players. A free player who is late gets `402 pro_required`, so the game can offer Pro.
+- **Days follow each player's local date.** Day #1 is 15 Dec 2026, the same as `FL.holeNumberFor` in the game.
+  The new holes arrive at the player's local midnight, and the hard cut-off is the end of their local day.
+  The game sends its UTC offset when a round starts; only real offsets (UTC−12 to UTC+14, in 15-minute steps)
+  are accepted, and the day it asks for must be today at that offset. The offset is fixed on the ticket, so
+  the deadline can't be moved later. Leaderboards for days no time zone has reached yet are hidden.
+- **Pro: 12 extra hours.** A round started on its day must be submitted by the player's local midnight, or
+  12 hours after it for Pro players. A free player who is late gets `402 pro_required`, so the game can offer Pro.
 - **One attempt.** `start` issues one ticket per player per day and never another. If the game sends its
   shots with `progress` as they're played, the final round has to begin with exactly those shots.
 - **Scores.** A hole not finished in 10 strokes is an X and counts 11, the same as the game's score spread.
@@ -88,3 +89,6 @@ intended setup (SQLite and the in-memory rate limiter both assume it). Back up t
 - **Cheating by tool use.** Re-simulation proves the shots produce the score, not that a person played
   them; a bot that searches for perfect shots would pass. Timing checks on `progress` would raise the bar.
 - **Names** are letters and digits only; there's no word filter.
+- **Time zone honesty.** A player can claim any real offset, so by claiming UTC−12 someone in UTC gains up
+  to 12 hours, or by claiming UTC+14 plays the next day's holes early. It can't give anyone a second attempt.
+  If it matters later, the server could limit how often a player's offset changes.

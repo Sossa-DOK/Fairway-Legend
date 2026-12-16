@@ -56,8 +56,8 @@ async function startServer(opts = {}) {
   const server = http.createServer((q, s) => app.handle(q, s));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  async function call(method, path, body, token) {
-    const headers = { 'Content-Type': 'application/json' };
+  async function call(method, path, body, token, extra = {}) {
+    const headers = { 'Content-Type': 'application/json', ...extra };
     if (token) headers.Authorization = 'Bearer ' + token;
     const res = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, body: await res.json().catch(() => null) };
