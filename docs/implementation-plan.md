@@ -9,7 +9,7 @@ Launch Fairway Legend Daily on the web and CrazyGames first (target: March 2027)
 **Where it stands today (16 Dec 2026).**
 
 - A plain JavaScript web build is in the repo under `web/`: two generated holes a day, one ranked attempt, the PGA Tour '96-style behind-the-golfer view and three-click swing, share card, local streaks, a weekly card and the Back 18 with challenge codes.
-- Physics are deterministic (`PHYS_VERSION` `web-4`): only `+ - * /` and `sqrt` on doubles, trig from a table, a seeded integer RNG. `web/tools/verify-replay.js` re-scores a round from its inputs, which is what the server will run.
+- Physics are deterministic (`PHYS_VERSION` `web-5`): only `+ - * /` and `sqrt` on doubles, trig from a table, a seeded integer RNG. `web/tools/verify-replay.js` re-scores a round from its inputs, which is what the server will run.
 - Everything shared is still faked or local: the score spread comes from 160 bot rounds, streaks sit in localStorage, Back 18 is marked Pro but free.
 - The Godot prototype (fortnightly challenges, multiplayer design) is not in the repo.
 

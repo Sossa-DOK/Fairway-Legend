@@ -22,7 +22,7 @@ A 422 does not use up the player's ticket, so a client bug can be fixed and the 
 
 ## Shapes
 
-A **shot** is exactly what `core.js` records in `st.shots`: `{ "c": club 0–8, "a": aim 0–1023, "p": power, "e": accuracy −100–100 }`,
+A **shot** is exactly what `core.js` records in `st.shots`: `{ "c": club 0–8, "a": aim 0–1023, "p": power, "e": snap timing error −100–100, "sx": striking point across the ball −3–3, "sy": striking point up the ball −3–3 }` (`sx` and `sy` are left out when 0),
 all whole numbers. Power is 0–110 for clubs and 0–1100 (tenths of a percent) for the putter (`c` = 8).
 
 A **day** is the hole number for the player's local date: `FL.holeNumberFor(new Date())`, the game's `TODAY`.
@@ -35,7 +35,7 @@ A **hole result** from the server: `{ "n": day, "slot": 1|2, "par", "strokes", "
 
 ## Health
 
-`GET /v1/health` → `{ "ok": true, "physics": "web-4", "serverTime": 1765843200000, "newestDay": 3, "tzRange": [-720, 840], "proExtraHours": 12, "proRequired": false }`
+`GET /v1/health` → `{ "ok": true, "physics": "web-5", "serverTime": 1765843200000, "newestDay": 3, "tzRange": [-720, 840], "proExtraHours": 12, "proRequired": false }`
 
 Check `physics` against `FL.PHYS_VERSION` on load. If they differ, play unranked and don't submit.
 `newestDay` is the latest day any time zone has reached. `serverTime` lets the game warn if the device clock is far off.
@@ -59,7 +59,7 @@ The game's ranked flow maps onto three calls.
 → `201` new, or `200` with `"resumed": true` if already started:
 
 ```json
-{ "ticketId": "…", "day": 2, "physics": "web-4", "startedAt": 1765843200000, "tz": 780, "deadline": 1765882800000, "resumed": false,
+{ "ticketId": "…", "day": 2, "physics": "web-5", "startedAt": 1765843200000, "tz": 780, "deadline": 1765882800000, "resumed": false,
   "progress": [], "week": 1, "par": 7, "holes": [{ "slot": 1, "par": 4 }, { "slot": 2, "par": 3 }] }
 ```
 
@@ -86,7 +86,7 @@ the next one; the final submit is what counts.
 🔒 `POST /v1/daily/:day/submit`
 
 ```json
-{ "ticketId": "…", "physics": "web-4",
+{ "ticketId": "…", "physics": "web-5",
   "holes": [ { "slot": 1, "shots": [ … ] }, { "slot": 2, "shots": [ … ] } ] }
 ```
 
@@ -96,7 +96,7 @@ the hole ends (holed or 10 strokes). Answer, `201`:
 ```json
 { "day": 2, "total": 8, "par": 7, "toPar": 1,
   "holes": [ { "n": 2, "slot": 1, "par": 4, "strokes": 5, "holed": true, "penalties": 0, "score": 5 }, … ],
-  "physics": "web-4", "submittedAt": 1765843200000,
+  "physics": "web-5", "submittedAt": 1765843200000,
   "rank": 12, "players": 140, "topPercent": 9 }
 ```
 
@@ -144,7 +144,7 @@ A Back 18 is 18 holes: days `start − 8` to `start`, two holes each, in that or
 🔒 `POST /v1/back18` — play it and make a challenge
 
 ```json
-{ "start": 12, "physics": "web-4",
+{ "start": 12, "physics": "web-5",
   "holes": [ { "n": 4, "slot": 1, "shots": [ … ] }, { "n": 4, "slot": 2, "shots": [ … ] }, … 18 in all ] }
 ```
 

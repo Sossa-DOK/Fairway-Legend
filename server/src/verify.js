@@ -16,12 +16,17 @@ const isInt = v => Number.isInteger(v);
 function checkShot(s, where) {
   if (!s || typeof s !== 'object') fail('bad_shot', `${where}: shot must be an object`);
   const { c, a, p, e } = s;
+  const sx = s.sx === undefined ? 0 : s.sx, sy = s.sy === undefined ? 0 : s.sy; // striking point, left out when 0
   if (!isInt(c) || c < 0 || c > FL.PUTTER) fail('bad_shot', `${where}: club out of range`);
   if (!isInt(a) || a < 0 || a > 1023) fail('bad_shot', `${where}: aim out of range`);
   const pMax = c === FL.PUTTER ? 1100 : 110;
   if (!isInt(p) || p < 0 || p > pMax) fail('bad_shot', `${where}: power out of range`);
   if (!isInt(e) || e < -100 || e > 100) fail('bad_shot', `${where}: accuracy out of range`);
-  return { c, a, p, e };
+  if (!isInt(sx) || sx < -FL.SPIN_MAX || sx > FL.SPIN_MAX) fail('bad_shot', `${where}: striking point out of range`);
+  if (!isInt(sy) || sy < -FL.SPIN_MAX || sy > FL.SPIN_MAX) fail('bad_shot', `${where}: striking point out of range`);
+  const out = { c, a, p, e };
+  if (sx) out.sx = sx; if (sy) out.sy = sy;
+  return out;
 }
 
 // Plays one hole from its shots. The shot list must end exactly when the hole ends.

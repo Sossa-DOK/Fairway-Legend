@@ -9,6 +9,7 @@ It is one HTML page with no dependencies.
 | Path | What it is |
 | --- | --- |
 | `src/core.js` | Hole generator, ball physics, bot golfer and replay. Runs in the browser and in Node. |
+| `src/golfer.js` | Golfer looks: six presets, hue-shifted colour ramps, the layered portrait sprite, KEY-colour recolouring and the saved choice (`fld.golfer.v1`). Visual only. |
 | `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
 | `src/audio.js` | Sound effects, chiptune menu music and course ambience, all synthesised with Web Audio (no sound files). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |
@@ -78,6 +79,19 @@ with the player's UTC offset in an `X-FL-TZ` header), sends progress after each 
 replay at the end, and shows the rank and the day's leaderboard. Stats shows the weekly board, and the
 Back 18 posts a `B18-` challenge code. If the server is missing, unreachable or on a different physics
 version, the game plays offline exactly as before. See `server/API.md`.
+
+## Swing penalties and the striking point (physics web-5)
+
+The snap (third click) is a timing error `e` from -100 (early: hook left) to 100 (late: slice right); a miss of
+10% of the meter is the worst. A miss curves the ball and takes up to 12% off its speed. Past 100% power,
+`strikeError` in `core.js` pulls the ball left (2.5 per % over) and multiplies any timing miss (up to 2.2x at
+110%), and in the game the perfect window shrinks to nothing and the marker comes back faster.
+
+The ball beside the Swing button sets the striking point: `sx` -3..3 (draw..fade) and `sy` -3..3
+(backspin..topspin). Draws start right and curve left, fades the opposite. Topspin flies lower and rolls on;
+backspin flies higher, checks up and can spin back on a green. Both are stored on the shot (left out when 0)
+and replayed. The bot field that picks each day's hole still swings the web-4 way, so hole layouts and the
+score spread did not change with web-5.
 
 ## Determinism rules (keep replay verification working)
 
