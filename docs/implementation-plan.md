@@ -11,7 +11,7 @@ Launch Fairway Legend Daily on your own website (target: a closed beta in Januar
 - The web game is in `web/` and deploys to GitHub Pages on every push to `main`. Physics are `web-4`.
 - The server in `server/` is built and tested (17 tests): tickets, one ranked attempt a day, the replay check using the game's own `core.js`, daily and weekly boards (+5 for a missed day), Back 18 challenge codes, Pro rules (Back 18 and 12 extra hours). It is not deployed anywhere yet.
 - The game already talks to the server when a server URL is set; otherwise it plays offline with the bot score spread.
-- Player accounts and login are being built now, in parallel with this plan.
+- Player accounts and login are built and in review ([PR 15](https://github.com/Sossa-DOK/Fairway-Legend/pull/15)); its setup list is in `server/README.md` under What you need to set up.
 
 **Order of work.** Accounts, then put it on your domain (the Get it going list below), a closed beta, payments, public launch, then Steam and multiplayer.
 
@@ -38,7 +38,7 @@ Launch Fairway Legend Daily on your own website (target: a closed beta in Januar
 Ten phases, each made of steps you can finish in an evening or a weekend. A phase ends at a gate: a check you run before moving on. Weekend counts are rough hobby-pace guesses.
 
 1. **Server MVP (done, 16 Dec 2026).** Tickets, replay check, daily and weekly boards, Back 18 codes, Pro rules, 17 tests. The game calls it when a server URL is set.
-2. **Accounts and login (in progress, Dec 2026).** Optional email login that links a device's player to an account, so streaks and Pro follow a person. See Accounts and login.
+2. **Accounts and login (built, in review, Dec 2026).** Optional email login that links a device's player to an account, so streaks and Pro follow a person. See Accounts and login.
    - Gate: log in on a phone and a laptop and see the same streak on both.
 3. **Go live on your domain (1 weekend, Dec 2026–Jan 2027).** Follow Get it going: domain, GitHub Pages on the domain, server on Fly.io at `api.` your domain, backups, email.
    - [ ] Game build points at `https://api.<domain>` by default.
@@ -78,7 +78,7 @@ The server in `server/` is built. It hands out one ticket per player per day, re
 | Physics version | A round from a different `PHYS_VERSION` is refused; deploy server and game together |
 | Storage | One SQLite file through `node:sqlite`; no npm packages |
 
-**Accounts and login (being built).** The guest player stays, so nobody has to sign up to play. Logging in with a magic link or 6-digit email code (15 minutes, sent through Resend) turns that guest into an account. A password and passkeys are options. If the email already has an account, the device signs in to it and the guest's rounds are not merged, so nobody can play a day on throwaway guests and keep the best. The account stores an IANA time zone that can change once every 7 days. There is a sessions table, account export and delete, and rate limits on login.
+**Accounts and login (built, in review as PR 15).** The guest player stays, so nobody has to sign up to play. Logging in with a magic link or 6-digit email code (15 minutes, sent through Resend) turns that guest into an account. A password and passkeys are options. If the email already has an account, the device signs in to it and the guest's rounds are not merged, so nobody can play a day on throwaway guests and keep the best. The account stores an IANA time zone that can change once every 7 days. There is a sessions table, account export and delete, and rate limits on login.
 
 **Pro as entitlements.** Pro is a set of entitlements: Back 18, extra time and the character creator. A signed payment webhook (`POST /v1/payments/webhook`, HMAC, one grant per event ID) grants it. `ADMIN_TOKEN` stays for manual grants.
 
@@ -91,6 +91,8 @@ Sell Pro as a one-off unlock (suggest US$2.99), not a subscription. Pro gives th
 | Your website | Paddle checkout overlay, one-time price. Paddle handles overseas VAT and GST and refunds ([Paddle for games](https://www.paddle.com/solutions/paddle-for-games)) | Paddle webhook calls `POST /v1/payments/webhook`, which grants the Pro entitlements to the logged-in account | Phase 7 |
 | Your website, fallback | Stripe Checkout. Lower fees, but you register for and file overseas VAT and GST yourself | Same webhook endpoint, a Stripe handler behind it | Only if Paddle turns you down |
 | Steam | Included in the paid game. Any in-game sale must go through the Steam wallet ([docs](https://partner.steamgames.com/doc/features/microtransactions)) | Check the Steam ticket and app ownership at login | Phase 9 |
+
+**Paddle or Stripe: still open.** The accounts server is ready for Stripe today: set `CHECKOUT_URL` to a Stripe Payment Link and it adds the player's account and email. Paddle needs a small handler written first, but it files the overseas VAT and GST for you. Stripe is fine for a beta. For sales worldwide, Paddle saves the tax paperwork.
 
 **Buying needs an account.** The buy button asks the player to log in first, so Pro lands on an account rather than a browser that might be cleared.
 
@@ -163,11 +165,11 @@ These steps need your accounts and your card, so only you can do them. Do them i
 1. **Pick the name and buy the domain.** Make a Cloudflare account, then buy the domain in Cloudflare Registrar. Check the name is free on Steam and social media at the same time.
 2. **Point the domain at the game.** In the GitHub repo, go to Settings, then Pages, and enter the domain under Custom domain. In Cloudflare DNS, add four `A` records for the bare domain (185.199.108.153, 185.199.109.153, 185.199.110.153, 185.199.111.153) and a `CNAME` for `www` to `sossa-dok.github.io`. Set both to DNS only (grey cloud), then tick Enforce HTTPS in GitHub once it's offered.
 3. **Create the Fly.io account.** Sign up, add a card, and install `flyctl` on your computer. Run `fly auth login`. Then run `fly tokens create deploy` and save the token in the GitHub repo under Settings, then Secrets and variables, then Actions, as `FLY_API_TOKEN`.
-4. **Tell this project the domain.** Claude adds the deploy workflow, the Fly config (Sydney, 1 GB volume), the server settings and the game's default server address, in a PR for you to merge.
+4. **Tell this project the domain.** Claude adds the deploy workflow, the Fly config (Sydney, 1 GB volume), the server settings, and builds the game with `build.py --server https://api.<domain>` so it uses your server by default, in a PR for you to merge.
 5. **Point `api.` at the server.** After the first deploy, run `fly certs add api.<domain>` and add the `CNAME` it shows in Cloudflare, again DNS only.
-6. **Set up login email.** Make a Resend account, add the domain, and add the DNS records Resend lists in Cloudflare. Create an API key and save it on the server with `fly secrets set` (the accounts PR names the exact setting).
+6. **Set up login email.** Make a Resend account, add the domain, and add the DNS records Resend lists in Cloudflare. Create an API key and save it on the server as `RESEND_API_KEY` (with `MAIL_PROVIDER=resend` and `MAIL_FROM`) using `fly secrets set`. The full list of server settings is under What you need to set up in `server/README.md`.
 7. **Check it.** Open `https://<domain>`, play a ranked round, log in with your email on a second device and check your round is on the board.
-8. **Payments, when the beta is done.** Make a Paddle account and complete its seller verification, which can take a few days. Create a sandbox product "Fairway Legend Pro" and pass the webhook secret to the server the same way.
+8. **Payments, when the beta is done.** Make a Paddle account and complete its seller verification, which can take a few days. Create a sandbox product "Fairway Legend Pro" and pass the webhook secret to the server as `PAYMENT_WEBHOOK_SECRET`.
 
 ## Steam launch checklist
 
