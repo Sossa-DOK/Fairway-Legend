@@ -55,6 +55,14 @@ requests and works in a sandboxed, cross-origin iframe without storage (results 
 Phones: upright, the controls sit at the bottom near your thumbs; sideways, the view is on the left and
 the controls on the right. Wide desktop windows use the same side-by-side layout, so menus are never pushed below the fold.
 
+## Motion
+
+Long shots use a shot camera: the tee camera tilts up after the ball, then a quick dithered cut to a camera
+behind the landing spot follows the bounce and roll. After each shot, the flyover and club changes, the camera
+glides to the new address view (a fade if it's a long way). Banners, menus, toasts and the meter ease in and out.
+All of it is drawn from the recorded flight frames and never feeds into a shot. Reduce motion turns off the
+glides, fades and pans (the landing camera becomes a plain cut) and the CSS animations.
+
 ## Online play (optional)
 
 Off by default. Set a server address in Settings, or open the page with `?server=https://your-server`.
