@@ -15,7 +15,8 @@ test('health and day info', async () => {
   const srv = await startServer();
   try {
     const h = await srv.call('GET', '/v1/health');
-    assert.deepStrictEqual(h.body, { ok: true, physics: FL.PHYS_VERSION, serverTime: noonOf(10), newestDay: 11, tzRange: [-720, 840], proExtraHours: 12, proRequired: false });
+    assert.deepStrictEqual(h.body, { ok: true, physics: FL.PHYS_VERSION, serverTime: noonOf(10), newestDay: 11, tzRange: [-720, 840], proExtraHours: 12, proRequired: false,
+      accounts: { email: true, emailLinks: false, password: true, passkeys: false, rpId: null, checkout: false } });
     const d = await srv.call('GET', '/v1/daily/10');
     assert.strictEqual(d.body.par, FL.getHole(10, 1).par + FL.getHole(10, 2).par);
     assert.strictEqual((await srv.call('GET', '/v1/daily/11')).status, 200); // already 01:00 on day 11 at UTC+13

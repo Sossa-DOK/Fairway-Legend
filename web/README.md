@@ -13,8 +13,9 @@ It is one HTML page with no dependencies.
 | `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
 | `src/audio.js` | Sound effects, chiptune music and course ambience, all made in code with Web Audio (no sound files). Short sounds are baked once into 22 kHz buffers; demo clips in `media/audio/` (`node tools/record-audio.js`). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |
+| `src/account.js` | Sign-in and account screens (Settings → Account). Only shown when a server is set. |
 | `src/portal.js` | Optional CrazyGames SDK hooks (gameplay start/stop, happytime). Does nothing unless the portal flag is set. |
-| `src/build.py` | Builds `index.html` from the files above. `--portal crazygames` writes `crazygames/index.html` instead, with the SDK script tag. |
+| `src/build.py` | Builds `index.html` from the files above. `--portal crazygames` writes `crazygames/index.html` instead, with the SDK script tag. `--server https://api.your-site` makes that server the default for a build on your own site. |
 | `tools/make-digits.py` | Rebuilds the embedded "FL Digits" font (clear 0-9 in front of Pixelify Sans) inside `src/shell.html`. |
 | `index.html` | The built game. Open it in a browser. |
 | `tools/verify-replay.js` | Re-simulates a round from its replay data, as a server would. |
@@ -64,6 +65,13 @@ glides to the new address view (a fade if it's a long way). Banners, menus, toas
 All of it is drawn from the recorded flight frames and never feeds into a shot. Reduce motion turns off the
 glides, fades and pans (the landing camera becomes a plain cut) and the CSS animations.
 
+The golfer holds his address while the three-click meter runs. Once the shot is set he swings in one motion
+(takeaway, top, downswing, impact, follow-through, finish) and the ball leaves at impact. How far he takes it back
+follows the power, with a little overswing past 100%; putts are a short pendulum stroke. The pose comes from
+keyframes in `ui.js` (`SWING_K`, `PUTT_K`) with smooth curves between them, and the figure is drawn to a small
+canvas and outlined. The shot itself is worked out (and saved, in a ranked round) the moment you click; the swing
+only decides when it is shown.
+
 ## Online play (optional)
 
 Off by default. Set a server address in Settings, or open the page with `?server=https://your-server`.
@@ -72,6 +80,15 @@ with the player's UTC offset in an `X-FL-TZ` header), sends progress after each 
 replay at the end, and shows the rank and the day's leaderboard. Stats shows the weekly board, and the
 Back 18 posts a `B18-` challenge code. If the server is missing, unreachable or on a different physics
 version, the game plays offline exactly as before. See `server/API.md`.
+
+**Accounts.** With a server, the game starts as a guest. Settings → Account signs in or makes an
+account with an emailed 6-digit code or link, a password, or a passkey. A new email turns this device's
+guest into the account, rounds included. The account screen has the name, the time zone the daily holes
+follow (it changes once a week), Pro, password and passkeys, signed-in devices, data download and
+deletion. The game also sends the device's time zone name in `X-FL-Zone`. Opening a sign-in link
+(`?login=…`) signs the page in and removes the token from the address bar. A build made with `--server`
+connects to that server by default. A player who already saved an empty server address keeps it, so
+they can still choose to play offline.
 
 ## Swing penalties and the striking point (physics web-5)
 
@@ -139,4 +156,4 @@ Nothing is downloaded: `src/audio.js` builds every sound in code. Short sounds a
 - **Music**: pulse lead with vibrato and echo, FM slap bass and electric piano, drums; an arpeggio joins every second loop.
 - **Ambience**: gusting wind (whistles above 9 mph), three kinds of bird, a far-off gallery murmur and the odd distant applause.
 - Effects and Music sliders are in Pause as well as Settings. Sound never touches the physics.
-- Strike sound is played from `takeShot` with `anim.cue`; when the golfer swing animation lands, play `anim.cue` at impact instead.
+- The strike plays at the swing's impact frame (`anim.cue`, set in `takeShot`), with a swish just before it on full swings.

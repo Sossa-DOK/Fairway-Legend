@@ -285,7 +285,7 @@ const AU = (() => {
     // the meter clicks: n 1 = start, 2 = power set (higher, so you can hear the two apart)
     tick(t, o) { const n = (o && o.n) || 1; tone(sfxBus, 'p12', n === 2 ? 1760 : 1175, t, 0.001, 0.1, 0.035); tone(sfxBus, 'sine', n === 2 ? 3520 : 2350, t, 0.001, 0.03, 0.02); },
     error(t) { tone(sfxBus, 'p25', 156, t, 0.005, 0.11, 0.1); tone(sfxBus, 'p25', 147, t + 0.11, 0.005, 0.11, 0.16); },
-    whoosh(t) { noise(sfxBus, t, 0.22, 0.16, 500, 'bandpass', 3000, 1.2); },
+    whoosh(t, o) { const k = Math.min(1.15, ((o && o.p) || 80) / 100); noise(sfxBus, t, 0.16, 0.05 + 0.09 * k, 450, 'bandpass', 2600, 1.3); },
     hit(t, o) {
       o = o || { c: 0, q: 0, p: 100, lie: 'tee' };
       const pw = Math.min(1, (o.p || 100) / 100);
