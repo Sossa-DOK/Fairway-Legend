@@ -30,15 +30,18 @@ button:focus-visible,summary:focus-visible{outline:3px solid var(--gold);outline
 .stage{position:relative;align-self:center;line-height:0;width:100%;display:flex;justify-content:center}
 #cv{display:block;width:min(100%,calc(62svh*320/224));height:auto;aspect-ratio:320/224;image-rendering:pixelated;
  border:4px solid var(--deep);box-shadow:0 0 0 2px #2d6b49;touch-action:none;cursor:crosshair}
-#toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:#0a2418e6;color:var(--ink);line-height:1.3;
- padding:6px 12px;font-size:15px;white-space:nowrap;max-width:94%;overflow:hidden;text-overflow:ellipsis;border:2px solid #2d6b49;pointer-events:none}
+#toast{position:absolute;left:50%;bottom:calc(4px + 4%);transform:translateX(-50%);background:#0a2418e6;color:var(--ink);line-height:1.25;
+ padding:5px 10px;font-size:15px;text-align:center;width:max-content;max-width:min(58%,420px);border:2px solid #2d6b49;pointer-events:none}
 .ctrl{display:flex;flex-direction:column;gap:6px;width:100%;max-width:520px;align-self:center}
 .row{display:flex;gap:6px;align-items:stretch}
 .info{justify-content:space-between;flex-wrap:wrap;column-gap:12px;font-size:15px;color:var(--soft)}
 .info b{color:var(--ink)}
 .club{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;background:var(--deep);line-height:1.15;padding:2px 4px}
 .club small{color:var(--soft);font-size:13px}
-.row button{min-width:44px}
+.row button{min-width:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.05;gap:1px}
+.row button small{font-size:11px;color:var(--soft);letter-spacing:.04em;text-transform:uppercase}
+.ctrl.lock .row button,.ctrl.lock .club{opacity:.45}
+.ctrl.busy #swing{background:#7a3a33}
 #meter{width:100%;height:auto;aspect-ratio:9/1;image-rendering:pixelated;touch-action:none;cursor:pointer}
 #swing{min-height:56px;font-size:22px;font-weight:700;background:var(--acc);letter-spacing:.02em}
 #swing:hover{background:#ff6656}
@@ -101,6 +104,10 @@ main{min-height:100svh;padding-top:max(8px,env(safe-area-inset-top));padding-bot
 .menu{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .menu button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;text-align:left;padding:8px 12px;gap:2px;font-size:18px;font-weight:600}
 .menu button small{font-size:13px;color:var(--soft);font-weight:400}
+.menu button .pro{margin:0 0 0 6px}
+.wklab{display:flex;justify-content:space-between;font-size:13px;color:var(--soft);margin:2px 0 -4px}
+.wklab b{color:var(--gold);font-weight:600}
+.hd{color:var(--soft);font-weight:400}
 .menu .wide{grid-column:1/-1}
 .back{align-self:flex-start;min-height:36px;padding:2px 12px;font-size:15px;background:#163f2b}
 button:disabled{opacity:.4;cursor:default}
@@ -152,6 +159,20 @@ button:disabled{opacity:.4;cursor:default}
  .overlay h1{font-size:30px}
  .card{max-width:none}
 }
+@media (max-width:420px){h1{font-size:36px}.hd{display:none}.help h1{font-size:30px}}
+/* desktop and tablets on their side: the view on the left, menus and controls beside it */
+@media (min-width:900px) and (min-height:561px) and (orientation:landscape){
+ main{max-width:1320px;display:grid;grid-template-columns:auto minmax(340px,420px);grid-template-rows:auto 1fr;column-gap:18px;row-gap:8px;height:100svh;min-height:0;justify-content:center;padding-top:12px;padding-bottom:12px}
+ .hud{grid-column:1/-1}
+ .stage{align-self:start;width:auto}
+ #cv{width:auto;height:min(calc(100svh - 80px),calc((100vw - 500px) * 224 / 320))}
+ .ctrl{align-self:center;max-width:none;gap:8px}
+ .row button{min-height:52px;min-width:52px;font-size:18px}
+ #swing{min-height:72px;font-size:26px}
+ .overlay{right:0;bottom:0;padding:4px 8px 12px}
+ .card{max-width:none}
+ h1{font-size:40px}
+}
 @media (pointer:coarse){button{min-height:46px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -173,11 +194,11 @@ button:disabled{opacity:.4;cursor:default}
   <section class="ctrl">
     <div class="row info"><span>Lie: <b id="i-lie">Tee</b></span><span id="i-dist"></span></div>
     <div class="row">
-      <button id="a-left" aria-label="Aim left">◀</button>
-      <button id="c-prev" aria-label="Longer club">−</button>
+      <button id="a-left" aria-label="Aim left">◀<small aria-hidden="true">Aim</small></button>
+      <button id="c-prev" aria-label="Longer club">−<small aria-hidden="true">Club</small></button>
       <div class="club"><b id="c-name">Driver</b><small id="c-yd"></small></div>
-      <button id="c-next" aria-label="Shorter club">+</button>
-      <button id="a-right" aria-label="Aim right">▶</button>
+      <button id="c-next" aria-label="Shorter club">+<small aria-hidden="true">Club</small></button>
+      <button id="a-right" aria-label="Aim right">▶<small aria-hidden="true">Aim</small></button>
     </div>
     <canvas id="meter" width="360" height="40" aria-label="Swing meter"></canvas>
     <button id="swing">Swing</button>
@@ -984,7 +1005,9 @@ function hud() {
   const onGreen = club === PUTTER && (st.lie === T.GREEN || st.lie === T.FRINGE);
   const key = [G.kind, G.idx, G.ranked, st.strokes, st.lie, club, putt.range, Math.round(st.x * 10), mode].join();
   if (key === hudKey) return; hudKey = key;
-  $('h-hole').textContent = holeTitle();
+  // the bar shows the short form; the day/practice prefix hides on narrow phones
+  const ht = holeTitle(), cut = ht.lastIndexOf(' · ');
+  $('h-hole').innerHTML = cut > 0 ? `<span class="hd">${esc(ht.slice(0, cut))} · </span>${esc(ht.slice(cut + 3))}` : esc(ht);
   $('h-stroke').textContent = st.done ? 'Done' : 'Shot ' + (st.strokes + 1);
   $('h-mode').textContent = G.ranked ? 'Ranked' : 'Practice';
   $('h-mode').className = G.ranked ? 'tag rk' : 'tag';
@@ -1210,7 +1233,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 // ---------- overlays and menus ----------
 // The overlay sits below the view in portrait, and beside it in landscape, so the
 // course keeps flying past behind every menu.
-const landscape = matchMedia('(orientation: landscape) and (max-height: 560px)');
+const landscape = matchMedia('(orientation: landscape) and (max-height: 560px), (min-width: 900px) and (min-height: 561px) and (orientation: landscape)');
 function placeOverlay() {
   const st = document.querySelector('.stage'), ov = $('ov');
   if (landscape.matches) { ov.style.top = st.offsetTop + 'px'; ov.style.left = (st.offsetLeft + st.offsetWidth + 10) + 'px'; }
@@ -1273,10 +1296,11 @@ function home() {
       <p class="facts"><b>Par ${h1.par + h2.par}</b> · hole 1: par ${h1.par}, ${h1.len} yd · hole 2: par ${h2.par}, ${h2.len} yd</p>
       ${main}
       <p class="note">${r ? `You shot ${r.s} (${vp(r.s - r.par)}). New holes in <span class="cd">${countdown()}</span>.` : tk ? 'Your ranked round is in progress. Pick up where you left off.' : 'One ranked attempt at both holes. It counts as soon as you tee off.'}</p>
+      <p class="wklab"><span>This week</span><b>${wk.played ? vp(wk.tot) : ''}</b></p>
       <div class="week" aria-label="This week">${wk.days.map((d, i) => `<span class="${d.today ? 'on' : ''}" style="--h:${6 + i * 3}px"><i></i>${DAYS[i]}<b>${d.r ? vp(d.r.s - d.r.par) : d.future ? '' : '–'}</b></span>`).join('')}</div>
       <nav class="menu">
         <button data-act="practice">Practice<small>Yesterday and the archive</small></button>
-        <button data-act="b18s">The Back 18 <span class="pro">Pro</span><small>18 holes, challenge a friend</small></button>
+        <button data-act="b18s"><span>The Back 18<span class="pro">Pro</span></span><small>18 holes, challenge a friend</small></button>
         <button data-act="stats">Stats<small>Streaks and history</small></button>
         <button data-act="help">How to play<small>Swing, putting, scoring</small></button>
         <button class="wide" data-act="settings">Settings<small>Sound, music, controls</small></button>
@@ -1667,8 +1691,13 @@ function drawMeter() {
   if (sp !== null) { g.fillStyle = '#5ec8ff'; const x = Math.round(mpx(sp)); g.fillRect(x - 3, 0, 7, 2); g.fillRect(x - 2, 2, 5, 2); g.fillRect(x - 1, 4, 3, 3); }
   if (meter.phase === 'down') { g.fillStyle = '#fff'; g.fillRect(Math.round(mpx(meter.power)), 8, 2, 22); }
   if (meter.phase !== 'idle') { g.fillStyle = '#111'; const x = Math.round(mpx(meter.p)); g.fillRect(x - 2, 4, 5, 30); g.fillStyle = '#fff'; g.fillRect(x - 1, 5, 3, 28); }
-  const lab = meter.phase === 'idle' ? (isPutt ? 'Putt' : 'Swing') : meter.phase === 'up' ? 'Set power' : 'Snap!';
+  const busy = mode !== 'play' || paused || !!intro;
+  const lab = busy ? (intro ? 'Skip flyover' : mode === 'anim' || mode === 'wait' ? '…' : isPutt ? 'Putt' : 'Swing')
+    : meter.phase === 'idle' ? (isPutt ? 'Putt' : 'Swing') : meter.phase === 'up' ? 'Set power' : 'Snap!';
   if ($('swing').textContent !== lab) $('swing').textContent = lab;
+  const ctl = document.querySelector('.ctrl');
+  ctl.classList.toggle('lock', (busy && !intro) || meter.phase !== 'idle'); // aim and club can't change now
+  ctl.classList.toggle('busy', busy && !intro);
 }
 
 // ---------- 3D view ----------
@@ -2018,7 +2047,7 @@ function frame(now) {
     }
     if (view) render(now);
   }
-  if (mode === 'play' || meter.phase !== 'idle') drawMeter();
+  if (mode === 'play' || mode === 'anim' || meter.phase !== 'idle') drawMeter();
   if (now - cdLast > 500) { cdLast = now; for (const c of document.querySelectorAll('#ov .cd')) c.textContent = countdown(); if (mode === 'home' && FL.holeNumberFor(new Date()) !== TODAY && screen === 'home') home(); }
 }
 

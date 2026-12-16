@@ -36,7 +36,7 @@ Settings: mute, effects / music / ambience volume, hole flyover, power hint, vib
 server address, and a reset. They are stored in `fld.v1` under `settings`.
 
 Phones: upright, the controls sit at the bottom near your thumbs; sideways, the view is on the left and
-the controls on the right.
+the controls on the right. Wide desktop windows use the same side-by-side layout, so menus are never pushed below the fold.
 
 ## Online play (optional)
 
