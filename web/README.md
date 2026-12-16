@@ -13,8 +13,9 @@ It is one HTML page with no dependencies.
 | `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
 | `src/audio.js` | Sound effects, chiptune menu music and course ambience, all synthesised with Web Audio (no sound files). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |
+| `src/account.js` | Sign-in and account screens (Settings → Account). Only shown when a server is set. |
 | `src/portal.js` | Optional CrazyGames SDK hooks (gameplay start/stop, happytime). Does nothing unless the portal flag is set. |
-| `src/build.py` | Builds `index.html` from the files above. `--portal crazygames` writes `crazygames/index.html` instead, with the SDK script tag. |
+| `src/build.py` | Builds `index.html` from the files above. `--portal crazygames` writes `crazygames/index.html` instead, with the SDK script tag. `--server https://api.your-site` makes that server the default for a build on your own site. |
 | `tools/make-digits.py` | Rebuilds the embedded "FL Digits" font (clear 0-9 in front of Pixelify Sans) inside `src/shell.html`. |
 | `index.html` | The built game. Open it in a browser. |
 | `tools/verify-replay.js` | Re-simulates a round from its replay data, as a server would. |
@@ -79,6 +80,15 @@ with the player's UTC offset in an `X-FL-TZ` header), sends progress after each 
 replay at the end, and shows the rank and the day's leaderboard. Stats shows the weekly board, and the
 Back 18 posts a `B18-` challenge code. If the server is missing, unreachable or on a different physics
 version, the game plays offline exactly as before. See `server/API.md`.
+
+**Accounts.** With a server, the game starts as a guest. Settings → Account signs in or makes an
+account with an emailed 6-digit code or link, a password, or a passkey. A new email turns this device's
+guest into the account, rounds included. The account screen has the name, the time zone the daily holes
+follow (it changes once a week), Pro, password and passkeys, signed-in devices, data download and
+deletion. The game also sends the device's time zone name in `X-FL-Zone`. Opening a sign-in link
+(`?login=…`) signs the page in and removes the token from the address bar. A build made with `--server`
+connects to that server by default. A player who already saved an empty server address keeps it, so
+they can still choose to play offline.
 
 ## Swing penalties and the striking point (physics web-5)
 

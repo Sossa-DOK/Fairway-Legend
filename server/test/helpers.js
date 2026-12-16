@@ -54,7 +54,10 @@ const noonOf = n => days.LAUNCH_UTC + (n - 1) * days.DAY_MS + days.DAY_MS / 2;
 
 async function startServer(opts = {}) {
   let nowMs = opts.nowMs ?? noonOf(10);
-  const app = createApp({ ...opts, now: () => nowMs });
+  // Emails land here instead of being sent; lastMail(to) gives { code, token } from the newest one.
+  const mail = [];
+  const mailer = { kind: 'test', async send(m) { mail.push(m); } };
+  const app = createApp({ mailer, ...opts, now: () => nowMs });
   const server = http.createServer((q, s) => app.handle(q, s));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -66,7 +69,13 @@ async function startServer(opts = {}) {
   }
   async function player(name) { return (await call('POST', '/v1/players', { name })).body; }
   return {
-    call, player, base,
+    call, player, base, mail, app,
+    lastMail(to) {
+      const m = [...mail].reverse().find(x => x.to === to);
+      if (!m) return null;
+      return { ...m, code: (/code is (\d{6})/.exec(m.text) || [])[1], token: (/login=([\w-]+)/.exec(m.text) || [])[1] };
+    },
+    now: () => nowMs,
     setNow: ms => { nowMs = ms; },
     close: () => new Promise(r => server.close(() => { app.close(); r(); })),
   };

@@ -47,13 +47,13 @@ syncPro();
 {
   const q = new URLSearchParams(location.search).get('server');
   if (q !== null) { S.server = q.trim().replace(/\/+$/, ''); persist(); }
-  if (!S.server) S.server = '';
+  if (S.server == null) S.server = window.FL_SERVER || ''; // a build for your own site can set a default (build.py --server URL)
 }
 save.net = save.net || {};
 async function api(method, path, body) {
   const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 7000);
   try {
-    const headers = { 'Content-Type': 'application/json', 'X-FL-TZ': String(-new Date().getTimezoneOffset()) };
+    const headers = { 'Content-Type': 'application/json', 'X-FL-TZ': String(-new Date().getTimezoneOffset()), ...ACC.headers() };
     if (save.net.token) headers.Authorization = 'Bearer ' + save.net.token;
     const r = await fetch(S.server + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctrl.signal });
     const j = await r.json().catch(() => ({}));
@@ -61,6 +61,9 @@ async function api(method, path, body) {
     return j;
   } finally { clearTimeout(tm); }
 }
+// accounts: sign-in screens live in account.js
+const ACC = makeAccount({ api, save, persist, S, NET, $, esc: s => esc(s), toast: (m, ms) => toast(m, ms), AU, showOverlay: (h, n) => showOverlay(h, n), screen: () => screen, settingsScreen: () => settingsScreen(), netInit: () => netInit(),
+  onAccount: a => { NET.pro = !!(a && a.features && a.features.includes('character_creator')); syncPro(); } });
 async function netInit() {
   NET.on = false; NET.board = {}; NET.week = null; NET.pro = false;
   if (!S.server) { NET.status = 'Offline (no server set)'; return; }
@@ -69,6 +72,7 @@ async function netInit() {
     NET.health = await api('GET', '/v1/health');
     if (NET.health.physics !== FL.PHYS_VERSION) { NET.status = `Offline: the server runs physics ${NET.health.physics}, this game ${FL.PHYS_VERSION}`; return; }
     if (save.net.server !== S.server) save.net = { server: S.server }; // a token only works on the server that made it
+    await ACC.linkLogin(); // opened from a sign-in email
     if (!save.net.token) {
       const nm = (save.name || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
       const p = await api('POST', '/v1/players', nm ? { name: nm } : {});
@@ -76,6 +80,7 @@ async function netInit() {
     }
     try { NET.pro = !!(await api('GET', '/v1/players/me')).pro; } catch (e) {}
     NET.on = true; NET.status = 'Online as ' + (save.net.name || 'Golfer');
+    ACC.refresh();
   } catch (e) {
     if (e.status === 401) { save.net = { server: S.server }; persist(); }
     NET.status = 'Offline: ' + (e.name === 'AbortError' ? 'the server did not answer' : e.message || 'cannot reach the server');
@@ -807,6 +812,7 @@ function settingsScreen(from) {
       <label class="fld">Server address <input id="srv" value="${esc(S.server)}" placeholder="https://…" inputmode="url" autocomplete="off" spellcheck="false"></label>
       <button data-act="srv">Save and connect</button>
       <p class="note" role="status">${esc(NET.status)}</p>
+      ${S.server ? ACC.section() : ''}
       <h2>Data</h2>
       <p class="note">Your results, streak and settings live in this browser only.</p>
       <button data-act="reset" class="${resetArmed ? 'danger' : ''}">${resetArmed ? 'Tap again to erase everything' : 'Reset stats and streak'}</button>
@@ -1032,6 +1038,7 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'restart') { paused = false; loadHole(G.idx); }
   else if (a === 'quit') { paused = false; home(); }
   else if (a === 'home') home();
+  else if (a.startsWith('acc-')) ACC.act(a, b);
   else if (a === 'srv') { S.server = $('srv').value.trim().replace(/\/+$/, ''); persist(); NET.status = 'Connecting…'; settingsScreen(); netInit().then(() => { syncPro(); if (screen === 'settings') settingsScreen(); }); }
   else if (a === 'reset') {
     if (!resetArmed) { resetArmed = true; settingsScreen(); return; }
