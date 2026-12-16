@@ -12,7 +12,9 @@ It is one HTML page with no dependencies.
 | `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
 | `src/audio.js` | Sound effects, chiptune menu music and course ambience, all synthesised with Web Audio (no sound files). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |
-| `src/build.py` | Builds `index.html` from the files above. |
+| `src/portal.js` | Optional CrazyGames SDK hooks (gameplay start/stop, happytime). Does nothing unless the portal flag is set. |
+| `src/build.py` | Builds `index.html` from the files above. `--portal crazygames` writes `crazygames/index.html` instead, with the SDK script tag. |
+| `tools/make-digits.py` | Rebuilds the embedded "FL Digits" font (clear 0-9 in front of Pixelify Sans) inside `src/shell.html`. |
 | `index.html` | The built game. Open it in a browser. |
 | `tools/verify-replay.js` | Re-simulates a round from its replay data, as a server would. |
 | `tools/check-determinism.js` | Prints a fingerprint of holes, bot fields and shots. Compare it across machines. |
@@ -28,12 +30,27 @@ node web/tools/check-determinism.js
 
 ## Screens and controls
 
-Title → how-to-play (first visit only) → menu. The menu has the ranked round, Practice (yesterday,
+Title → menu. On a first visit, Press start goes straight to a warm-up hole (yesterday's first hole,
+practice only) with tips on screen, then offers the ranked round. The menu has the ranked round, Practice (yesterday,
 today after your ranked round, and an archive of the last year), The Back 18, Stats, How to play and
 Settings. Menu or Esc pauses a hole. Leaving the tab pauses too.
 
 Settings: mute, effects / music / ambience volume, hole flyover, power hint, vibration, the online
 server address, and a reset. They are stored in `fld.v1` under `settings`.
+
+Accessibility settings: **Timing assist** (slower meter, wider snap window; practice rounds only, never
+ranked or the Back 18, and the HUD says "Practice · Assist"), **Reduce motion** (defaults to the system
+setting), **Score shapes** (circle birdie, square bogey and so on, as well as colour), **Plain text** (a
+system font instead of the pixel font, clearer at small sizes) and **Battery saver**. Keyboard-only play
+works: Tab reaches every button, Enter or Space presses it, and Space, arrows and Esc play the hole.
+
+## Performance
+
+Menus and the flyover behind them draw at 30 fps. Play draws at the screen's rate, unless Battery saver
+is on or the view takes over 14 ms to draw on this device; then it drops to 30 fps and a shorter tree
+distance by itself. Ball flight plays back by time, so the frame rate never changes a shot. The page is one
+~150 KB file with the Pixelify Sans font (SIL Open Font License 1.1) embedded, so it makes no outside
+requests and works in a sandboxed, cross-origin iframe without storage (results then last for the visit).
 
 Phones: upright, the controls sit at the bottom near your thumbs; sideways, the view is on the left and
 the controls on the right.
@@ -75,3 +92,14 @@ version, and `verify-replay.js` refuses a mismatch.
 - Friends leagues.
 - Accounts and payments (the Back 18 is marked Pro but is free for now).
 - Streaks and results live in the browser's localStorage (`fld.v1`).
+
+## CrazyGames build
+
+```sh
+python3 web/src/build.py --portal crazygames   # writes web/crazygames/index.html
+```
+
+That build loads the CrazyGames SDK v3 and calls `gameplayStart` while a hole is being played and
+`gameplayStop` on menus, pauses and hidden tabs, plus `happytime` on a birdie or better. Any other build,
+or the same page with the SDK missing or in its `disabled` environment, plays as normal. To try the
+hooks elsewhere, open the page with `?portal=crazygames` (add `&useLocalSdk=true` off localhost).
