@@ -9,6 +9,7 @@ It is one HTML page with no dependencies.
 | Path | What it is |
 | --- | --- |
 | `src/core.js` | Hole generator, ball physics, bot golfer and replay. Runs in the browser and in Node. |
+| `src/golfer.js` | Golfer looks: six presets, hue-shifted colour ramps, the layered portrait sprite, KEY-colour recolouring and the saved choice (`fld.golfer.v1`). Visual only. |
 | `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
 | `src/audio.js` | Sound effects, chiptune menu music and course ambience, all synthesised with Web Audio (no sound files). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |

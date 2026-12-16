@@ -35,7 +35,14 @@ const buzz = ms => { if (S.haptics && navigator.vibrate) try { navigator.vibrate
 // ---------- optional online play (server/API.md) ----------
 // Off unless a server URL is set: ?server=https://… in the page address, or Settings.
 // With no server, or when it can't be reached, everything works offline as before.
-const NET = { on: false, status: 'Offline (no server set)', board: {}, week: null, health: null };
+const NET = { on: false, status: 'Offline (no server set)', board: {}, week: null, health: null, pro: false };
+// Pro: one switch for the Back 18, the extra 12 hours and the character creator. The server decides
+// (proRequired and the player's pro flag). Offline, or when the server doesn't require it, Pro is free
+// while in testing. ?pro=0 or ?pro=1 previews locked or unlocked for this page load only.
+const PRO_TEST = new URLSearchParams(location.search).get('pro');
+const hasPro = () => PRO_TEST === '0' ? false : PRO_TEST === '1' ? true : !(NET.on && NET.health && NET.health.proRequired && !NET.pro);
+const syncPro = () => LOOKS.setPro(hasPro());
+syncPro();
 {
   const q = new URLSearchParams(location.search).get('server');
   if (q !== null) { S.server = q.trim().replace(/\/+$/, ''); persist(); }
@@ -54,7 +61,7 @@ async function api(method, path, body) {
   } finally { clearTimeout(tm); }
 }
 async function netInit() {
-  NET.on = false; NET.board = {}; NET.week = null;
+  NET.on = false; NET.board = {}; NET.week = null; NET.pro = false;
   if (!S.server) { NET.status = 'Offline (no server set)'; return; }
   NET.status = 'Connecting…';
   try {
@@ -66,6 +73,7 @@ async function netInit() {
       const p = await api('POST', '/v1/players', nm ? { name: nm } : {});
       Object.assign(save.net, { playerId: p.playerId, token: p.token, name: p.name }); persist();
     }
+    try { NET.pro = !!(await api('GET', '/v1/players/me')).pro; } catch (e) {}
     NET.on = true; NET.status = 'Online as ' + (save.net.name || 'Golfer');
   } catch (e) {
     if (e.status === 401) { save.net = { server: S.server }; persist(); }
@@ -544,7 +552,8 @@ function showOverlay(html, name) {
   const fresh = (name || '') !== screen || $('ov').hidden;
   screen = name || '';
   $('ov').innerHTML = html; $('ov').hidden = false;
-  if (fresh) { const o = $('ov'); o.classList.remove('enter'); void o.offsetWidth; o.classList.add('enter'); } // a new screen slides in; a refresh of the same one doesn't placeOverlay(); $('ov').scrollTop = 0;
+  if (fresh) { const o = $('ov'); o.classList.remove('enter'); void o.offsetWidth; o.classList.add('enter'); } // a new screen slides in; a refresh of the same one doesn't
+  placeOverlay(); if (fresh) $('ov').scrollTop = 0;
   document.body.dataset.screen = screen;
   if (!paused) { $('h-hole').textContent = 'Fairway Legend Daily'; $('h-stroke').textContent = ''; $('h-mode').hidden = true; }
   $('h-menu').hidden = screen === 'title' || screen === 'home';
@@ -581,6 +590,7 @@ function titleScreen() {
     </div>`, 'title');
 }
 function home() {
+  syncPro();
   TODAY = FL.holeNumberFor(new Date());
   mode = 'home'; menuMode();
   const h1 = FL.getHole(TODAY, 1), h2 = FL.getHole(TODAY, 2);
@@ -603,10 +613,12 @@ function home() {
         <button data-act="b18s"><span>The Back 18<span class="pro">Pro</span></span><small>18 holes, challenge a friend</small></button>
         <button data-act="stats">Stats<small>Streaks and history</small></button>
         <button data-act="help">How to play<small>Swing, putting, scoring</small></button>
-        <button class="wide" data-act="settings">Settings<small>Sound, music, controls</small></button>
+        <button data-act="golfer" class="gbtn"><span>Golfer<small>${esc(LOOKS.cur().name)}</small></span><canvas class="gico" width="42" height="60" data-gid="cur" data-scene="0" aria-hidden="true"></canvas></button>
+        <button data-act="settings">Settings<small>Sound, music, controls</small></button>
       </nav>
       ${r ? '' : `<p class="note">Next day in <span class="cd">${countdown()}</span></p>`}
     </div>`, 'home');
+  paintGolfers();
 }
 let archiveDay = null;
 function practiceScreen() {
@@ -646,6 +658,88 @@ function back18Screen() {
       <button data-act="code">Take the challenge</button>
       <p class="note" id="code-msg" role="status"></p>
     </div>`, 'b18');
+}
+// ---------- golfers: six presets, and the Pro character creator (see golfer.js) ----------
+let draft = null, draftPart = 'shirt', draftBase = 0;
+const lookFor = id => id === 'cur' ? LOOKS.cur() : id === 'draft' ? draft : id === 'custom' ? LOOKS.custom : LOOKS.byId(id);
+function paintGolfers(now) {
+  for (const c of $('ov').querySelectorAll('canvas[data-gid]')) { const l = lookFor(c.dataset.gid); if (l) LOOKS.paint(c, l, c.id === 'gprev' ? now || 0 : 0, c.dataset.scene !== '0'); }
+}
+// the big preview breathes and blinks; repaint only when its frame changes
+let gAnimOn = false;
+function golferAnim() {
+  if (gAnimOn) return; gAnimOn = true; let last = '';
+  const step = now => {
+    const c = $('gprev'); if (!c || $('ov').hidden) { gAnimOn = false; return; }
+    const f = reduced ? '0' : Math.floor(now / 700) % 2 + '|' + (now % 4200 > 4050);
+    if (f !== last) { last = f; const l = lookFor(c.dataset.gid); if (l) LOOKS.paint(c, l, reduced ? 0 : now); }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function golferScreen() {
+  mode = 'home'; menuMode(); syncPro();
+  const L = LOOKS.cur(), pro = hasPro(), cu = LOOKS.custom;
+  const list = LOOKS.PRESETS.concat(cu ? [cu] : []);
+  const on = id => id === (LOOKS.sel === 'custom' && !pro ? 'ace' : LOOKS.sel) && (id !== 'custom' || pro);
+  showOverlay(`
+    <div class="card golfer">
+      ${backBtn()}
+      <h1>Golfer</h1>
+      <div class="gstage"><canvas id="gprev" width="264" height="216" data-gid="cur" role="img" aria-label="${esc(L.name)}"></canvas>
+        <p><b>${esc(L.name)}</b><small>${esc(L.blurb || 'Your own design')}</small></p></div>
+      <div class="glist" role="radiogroup" aria-label="Choose your golfer">
+        ${list.map(l => `<button class="gpick" role="radio" aria-checked="${on(l.id)}" data-act="gsel" data-id="${l.id}" ${l.id === 'custom' && !pro ? 'disabled' : ''} ${on(l.id) ? 'autofocus' : ''}><canvas width="88" height="132" data-gid="${l.id}" aria-hidden="true"></canvas><span>${esc(l.name)}${l.id === 'custom' ? '<span class="pro">Pro</span>' : ''}</span></button>`).join('')}
+      </div>
+      <p class="note">Looks only. Every golfer hits the ball the same way.</p>
+      <div class="b18">
+        <h2>Character creator <span class="pro">Pro</span></h2>
+        <p class="note">${pro ? 'Design your own golfer: skin, hair, shirt, trousers, hat and shoe colours, plus hair style, hat and build.' : 'Pro unlocks the creator. Try it now; using your design needs Pro.'}</p>
+        <button data-act="gmake">${cu ? 'Edit your golfer' : 'Create your own'}</button>
+      </div>
+    </div>`, 'golfer');
+  paintGolfers(); golferAnim();
+}
+function makerScreen() {
+  mode = 'home'; menuMode(); syncPro();
+  const pro = hasPro(), d = draft, cols = LOOKS.SWATCH[draftPart], val = d[draftPart].toLowerCase();
+  const seg = (k, opts, label) => `<div class="seg" role="radiogroup" aria-label="${label}"><span>${label}</span><div>${opts.map(([v, n]) => `<button role="radio" aria-checked="${d[k] === v}" data-act="gopt" data-k="${k}" data-v="${v}">${n}</button>`).join('')}</div></div>`;
+  const rp = LOOKS.ramp(d[draftPart]);
+  showOverlay(`
+    <div class="card maker">
+      ${backBtn('golfer', 'Golfers')}
+      <h1>Creator <span class="pro">Pro</span></h1>
+      <div class="gstage mk"><canvas id="gprev" width="264" height="216" data-gid="draft" role="img" aria-label="Your golfer"></canvas></div>
+      <div class="two"><button data-act="grand">Randomise</button><button data-act="gbase">Preset: ${esc(LOOKS.PRESETS[draftBase].name)} ▶</button></div>
+      <label class="fld">Name <input id="gname" maxlength="12" value="${esc(d.name)}" autocomplete="off"></label>
+      <h2>Shape</h2>
+      ${seg('build', LOOKS.BUILDS, 'Build')}${seg('hairStyle', LOOKS.HAIRS, 'Hair')}${seg('hat', LOOKS.HATS, 'Hat')}
+      <h2>Colours</h2>
+      <div class="parts" role="tablist" aria-label="Part to colour">${LOOKS.PARTS.map(p => `<button role="tab" aria-selected="${p === draftPart}" data-act="gpart" data-p="${p}"><i style="background:${d[p]}"></i>${LOOKS.PART_NAMES[p]}</button>`).join('')}</div>
+      <div class="sw" role="radiogroup" aria-label="${LOOKS.PART_NAMES[draftPart]} colour">${cols.map(c => `<button role="radio" aria-checked="${c === val}" aria-label="${c}" data-act="gcol" data-c="${c}" style="--c:${c}"></button>`).join('')}</div>
+      <div class="ramp"><span>Shading</span>${[0, 1, 2].map(t => `<i style="background:${rp[t]}" title="${['Shade', 'Base', 'Light'][t]}"></i>`).join('')}
+        <label>Any colour <input type="color" id="gany" value="${val}" aria-label="Any ${LOOKS.PART_NAMES[draftPart].toLowerCase()} colour"></label></div>
+      ${pro ? `<button class="big" data-act="gsave">Use this golfer</button>` : `<button class="big" data-act="gpro">Unlock with Pro</button><p class="note center">Pro also unlocks the Back 18 and 12 extra hours to finish a daily round.</p>`}
+    </div>`, 'maker');
+  paintGolfers(); golferAnim();
+}
+// keep focus on the same control after a refresh, so keyboard players don't lose their place
+function refocus(b) {
+  const sel = ['act', 'k', 'v', 'c', 'p', 'id'].filter(k => b.dataset[k]).map(k => `[data-${k}="${b.dataset[k]}"]`).join('');
+  const n = sel && $('ov').querySelector('button' + sel); if (n) n.focus({ preventScroll: true });
+}
+const GACTS = new Set(['golfer', 'gsel', 'gmake', 'gopt', 'gpart', 'gcol', 'grand', 'gbase', 'gsave', 'gpro']);
+function golferAct(a, b) {
+  if (a === 'golfer') golferScreen();
+  else if (a === 'gsel') { LOOKS.select(b.dataset.id); golferScreen(); refocus(b); }
+  else if (a === 'gmake') { draft = LOOKS.clean(LOOKS.custom || Object.assign({}, LOOKS.cur(), { name: save.name || 'You' })); draftPart = 'shirt'; draftBase = Math.max(0, LOOKS.PRESETS.findIndex(p => p.id === LOOKS.cur().id)); makerScreen(); }
+  else if (a === 'gopt') { draft[b.dataset.k] = b.dataset.v; makerScreen(); refocus(b); }
+  else if (a === 'gpart') { draftPart = b.dataset.p; makerScreen(); refocus(b); }
+  else if (a === 'gcol') { draft[draftPart] = b.dataset.c; makerScreen(); refocus(b); }
+  else if (a === 'grand') { draft = LOOKS.random({ name: draft.name }); makerScreen(); refocus(b); }
+  else if (a === 'gbase') { draftBase = (draftBase + 1) % LOOKS.PRESETS.length; draft = LOOKS.clean(Object.assign({}, LOOKS.PRESETS[draftBase], { name: draft.name })); makerScreen(); refocus(b); }
+  else if (a === 'gsave') { if (!hasPro()) return; LOOKS.saveCustom(draft); toast('Saved. ' + LOOKS.custom.name + ' tees off next.', 1800); golferScreen(); }
+  else if (a === 'gpro') { toast('Pro isn\'t on sale yet. Your design is kept until you leave this screen.', 2600); AU.play('error'); }
 }
 function statsScreen() {
   mode = 'home'; menuMode();
@@ -919,6 +1013,7 @@ $('ov').addEventListener('click', ev => {
     if (c.start > TODAY || (c.start === TODAY && !save.results[TODAY])) { $('code-msg').textContent = c.start > TODAY ? 'That challenge includes holes from a day you haven\'t reached yet. Try it tomorrow.' : 'That challenge includes today\'s holes. Play your ranked round first, then take it.'; AU.play('error'); return; }
     startRound('back18', back18List(c.start), false, { challenge: c });
   }
+  else if (GACTS.has(a)) golferAct(a, b);
   else if (a === 'stats') statsScreen();
   else if (a === 'settings') settingsScreen('home');
   else if (a === 'settings-p') settingsScreen('pause');
@@ -931,7 +1026,7 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'restart') { paused = false; loadHole(G.idx); }
   else if (a === 'quit') { paused = false; home(); }
   else if (a === 'home') home();
-  else if (a === 'srv') { S.server = $('srv').value.trim().replace(/\/+$/, ''); persist(); NET.status = 'Connecting…'; settingsScreen(); netInit().then(() => { if (screen === 'settings') settingsScreen(); }); }
+  else if (a === 'srv') { S.server = $('srv').value.trim().replace(/\/+$/, ''); persist(); NET.status = 'Connecting…'; settingsScreen(); netInit().then(() => { syncPro(); if (screen === 'settings') settingsScreen(); }); }
   else if (a === 'reset') {
     if (!resetArmed) { resetArmed = true; settingsScreen(); return; }
     resetArmed = false; save.results = {}; save.ticket = null; save.seenHelp = true; persist(); AU.play('back'); settingsScreen();
@@ -940,13 +1035,21 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'replay') { const n = G.list[0].n, r = save.results[n]; copy(JSON.stringify({ day: n, physics: r.v, holes: resHoles(r).map(c => ({ slot: c.slot || 1, shots: c.shots })) }), b, 'Copied'); }
 });
 $('ov').addEventListener('input', ev => {
+  if (screen === 'maker' && draft) {
+    if (ev.target.id === 'gname') { draft.name = ev.target.value; return; }
+    if (ev.target.id === 'gany') { // live while dragging; the swatches catch up when the picker closes
+      draft[draftPart] = ev.target.value.toLowerCase(); const c = $('gprev'); if (c) LOOKS.paint(c, draft, 0);
+      const i = $('ov').querySelector(`[data-p="${draftPart}"] i`); if (i) i.style.background = draft[draftPart];
+      return;
+    }
+  }
   const k = ev.target.dataset && ev.target.dataset.set; if (!k) return;
   S[k] = Number(ev.target.value) / 10; ev.target.nextElementSibling.textContent = ev.target.value;
   if (S[k] > 0 && S.muted) { S.muted = false; syncMute(); }
   persist(); applyAudio();
   if (k === 'music' && S.music > 0 && !paused) AU.music('title');
 });
-$('ov').addEventListener('change', ev => { const k = ev.target.dataset && ev.target.dataset.set; if (k === 'sfx' || k === 'amb') AU.play(k === 'sfx' ? 'hit' : 'blip'); });
+$('ov').addEventListener('change', ev => { if (ev.target.id === 'gany' && screen === 'maker') { makerScreen(); return; } const k = ev.target.dataset && ev.target.dataset.set; if (k === 'sfx' || k === 'amb') AU.play(k === 'sfx' ? 'hit' : 'blip'); });
 function share(text, btn) {
   if (navigator.share && matchMedia('(hover: none)').matches) { navigator.share({ text }).catch(() => copy(text, btn, 'Copied')); return; }
   copy(text, btn, 'Copied');
@@ -1192,25 +1295,52 @@ function drawGolfer(p, isPutt) {
   else if (thru > 0) { th = -1.2 + thru * 3.0; dl = 0.25 + thru * 0.5; }
   else { th = -1.2 - frac * 2.75; dl = 0.25 - frac * 1.2; }
   const lean = isPutt ? 0.22 : 0.16;
+  const L = LOOKS.cur(), gc = (part, tone) => LOOKS.c(part, tone, L);
+  const bw = { slim: 0.8, mid: 1, broad: 1.25 }[L.build] || 1; // build: torso and leg thickness
   const hip = P(0.02, 0.92), sh = P(lean, 1.42), head = P(lean + 0.12, 1.6);
-  const lw = Math.max(2, Math.round(0.13 * k));
-  pline(...P(-0.12, 0), ...P(-0.02, 0.48), lw, '#23304f'); pline(...P(-0.02, 0.48), ...hip, lw, '#23304f');
-  pline(...P(0.16, 0), ...P(0.12, 0.48), lw, '#2b3a60'); pline(...P(0.12, 0.48), ...hip, lw, '#2b3a60');
-  cx.fillStyle = '#f4f4f4'; const sz = Math.max(2, Math.round(0.12 * k));
+  const lw = Math.max(2, Math.round(0.13 * k * (0.85 + bw * 0.15)));
+  pline(...P(-0.12, 0), ...P(-0.02, 0.48), lw, gc('trousers', 0)); pline(...P(-0.02, 0.48), ...hip, lw, gc('trousers', 0));
+  pline(...P(0.16, 0), ...P(0.12, 0.48), lw, gc('trousers', 1)); pline(...P(0.12, 0.48), ...hip, lw, gc('trousers', 1));
+  cx.fillStyle = gc('shoes', 1); const sz = Math.max(2, Math.round(0.12 * k));
   cx.fillRect(Math.round(P(-0.12, 0)[0] - sz / 2), Math.round(Y - sz / 2), sz + 1, Math.max(1, Math.round(sz / 2)));
   cx.fillRect(Math.round(P(0.16, 0)[0] - sz / 2), Math.round(Y - sz / 2), sz + 1, Math.max(1, Math.round(sz / 2)));
-  pline(...hip, ...sh, Math.max(3, Math.round(0.24 * k)), '#d8343a');
+  pline(...hip, ...sh, Math.max(3, Math.round(0.24 * k * bw)), gc('shirt', 1));
   const hands = [sh[0] + Math.cos(th) * armL * k, sh[1] - Math.sin(th) * armL * k];
   const ca = th + dl, ch = [hands[0] + Math.cos(ca) * clubL * k, hands[1] - Math.sin(ca) * clubL * k];
   pline(...hands, ...ch, Math.max(1, Math.round(0.03 * k)), '#cfd6d8');
   cx.fillStyle = '#3a3f44'; cx.fillRect(Math.round(ch[0] - 1), Math.round(ch[1] - 1), Math.max(2, Math.round(0.08 * k)), Math.max(2, Math.round(0.05 * k)));
-  pline(...sh, ...hands, Math.max(2, Math.round(0.1 * k)), '#e0464c');
-  cx.fillStyle = '#f0b88a'; cx.fillRect(Math.round(hands[0] - 1), Math.round(hands[1] - 1), Math.max(2, Math.round(0.08 * k)), Math.max(2, Math.round(0.08 * k)));
+  pline(...sh, ...hands, Math.max(2, Math.round(0.1 * k)), gc('shirt', 2));
+  cx.fillStyle = gc('skin', 1); cx.fillRect(Math.round(hands[0] - 1), Math.round(hands[1] - 1), Math.max(2, Math.round(0.08 * k)), Math.max(2, Math.round(0.08 * k)));
   const hr = Math.max(2, Math.round(0.11 * k)), hx = Math.round(head[0]), hy = Math.round(head[1]);
-  blob(cx, hx, hy, hr, hr, '#f0b88a');
-  cx.fillStyle = '#f7f7f2'; cx.fillRect(hx - hr, hy - hr, hr * 2 + 1, Math.max(1, Math.round(hr * 0.8)));
-  cx.fillRect(hx + hr - 1, hy - Math.round(hr * 0.3), Math.max(2, Math.round(hr * 0.9)), Math.max(1, Math.round(hr * 0.3)));
-  cx.fillStyle = '#5a3b26'; cx.fillRect(hx - hr, hy - Math.round(hr * 0.2), Math.max(1, Math.round(hr * 0.5)), Math.max(1, Math.round(hr * 0.8)));
+  drawHeadSide(cx, hx, hy, hr, L, gc);
+}
+// the golfer's head seen side-on, facing right: hair style and hat from the chosen look
+function drawHeadSide(g, hx, hy, hr, L, gc) {
+  const R = (col, x, y, w, h) => { g.fillStyle = col; g.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h))); };
+  const B = (x, y, rx, ry, col) => blob(g, Math.round(x), Math.round(y), Math.max(1, Math.round(rx)), Math.max(1, Math.round(ry)), col);
+  const hs = L.hairStyle, hat = L.hat, full = hat === 'cap' || hat === 'bucket' || hat === 'flat';
+  if (hs === 'curly') B(hx - hr * 0.25, hy - hr * (full ? 0 : 0.2), hr * 1.35, hr * (full ? 1.1 : 1.3), gc('hair', 1));
+  if (hs === 'long') R(gc('hair', 1), hx - hr, hy - hr * 0.3, hr * 0.9, hr * 2.6);
+  if (hs === 'bun' && !full) B(hx - hr * 0.9, hy - hr * 0.9, hr * 0.5, hr * 0.5, gc('hair', 1));
+  B(hx, hy, hr, hr, gc('skin', 1));
+  R(gc('skin', 0), hx + hr * 0.3, hy + hr * 0.2, hr * 0.5, Math.max(1, hr * 0.25)); // jaw shade
+  if (hs !== 'bald') {
+    if (!full) R(gc('hair', 1), hx - hr, hy - hr, hr * 2 + 1, hr * 0.6); // hair on top when it shows
+    R(gc('hair', 1), hx - hr, hy - hr * 0.2, hr * 0.5, hr * 0.8); // back of the head
+  } else R(gc('hair', 1), hx - hr, hy - hr * 0.1, hr * 0.4, hr * 0.5);
+  if (hat === 'cap') {
+    R(gc('cap', 1), hx - hr, hy - hr, hr * 2 + 1, hr * 0.8);
+    R(gc('cap', 0), hx + hr - 1, hy - hr * 0.3, hr * 0.9, hr * 0.3); // peak points at the ball
+  } else if (hat === 'visor') {
+    R(gc('cap', 1), hx - hr, hy - hr * 0.55, hr * 2 + 1, hr * 0.35);
+    R(gc('cap', 0), hx + hr - 1, hy - hr * 0.3, hr * 0.9, hr * 0.3);
+  } else if (hat === 'bucket') {
+    R(gc('cap', 1), hx - hr * 0.9, hy - hr * 1.1, hr * 1.8 + 1, hr * 0.9);
+    R(gc('cap', 0), hx - hr * 1.4, hy - hr * 0.25, hr * 2.8 + 1, Math.max(1, hr * 0.25)); // brim all round
+  } else if (hat === 'flat') {
+    R(gc('cap', 1), hx - hr, hy - hr * 0.95, hr * 2.1, hr * 0.65);
+    R(gc('cap', 0), hx + hr * 0.6, hy - hr * 0.4, hr * 0.8, Math.max(1, hr * 0.25));
+  }
 }
 // slope grid on the green: the grid tilts with the slope and dots roll downhill
 function drawGreenGrid(v, now) {
@@ -1563,7 +1693,7 @@ for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => AU.unloc
 
 cx.imageSmoothingEnabled = false;
 titleScreen();
-netInit();
+netInit().then(syncPro);
 requestAnimationFrame(loop);
 window.__FLD = { get perf() { return { renders, autoSaver, slowAvg: +slowAvg.toFixed(2) }; }, get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; }, hint: () => (mode === "play" && G ? suggestedMeter() : null) };
 }

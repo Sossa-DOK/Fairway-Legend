@@ -202,6 +202,37 @@ body.plain .note,body.plain small,body.plain .tag{font-size:15px}
 .sc .bg span{border:2px solid currentColor}
 .sc .db span,.sc .x span{border:2px solid currentColor;box-shadow:0 0 0 2px #6b2a26,0 0 0 4px currentColor}
 body.noshapes .sc td span{border:0!important;box-shadow:none!important}
+
+/* ---- golfers and the creator ---- */
+.gbtn{flex-direction:row!important;align-items:center!important;justify-content:space-between!important}
+.gbtn>span{display:flex;flex-direction:column}
+.gico{width:28px;height:40px;image-rendering:pixelated;margin:-4px 0}
+.gstage{display:flex;flex-direction:column;gap:6px;background:var(--deep);padding:6px;border:2px solid #2d6b49}
+.gstage canvas{width:auto;max-width:100%;height:min(30svh,216px);aspect-ratio:264/216;image-rendering:pixelated;display:block;margin:0 auto}
+.gstage p{margin:0;display:flex;align-items:baseline;gap:8px;padding:0 4px}.gstage b{font-size:22px}.gstage small{color:var(--soft);font-size:14px}
+.mk{position:sticky;top:-8px;z-index:1}.mk canvas{height:min(22svh,216px)}
+.glist{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:6px}
+.gpick{display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px;background:var(--deep);font-size:15px}
+.gpick canvas{width:100%;height:auto;aspect-ratio:88/132;image-rendering:pixelated}
+.gpick[aria-checked=true]{outline:3px solid var(--gold);outline-offset:-3px;color:var(--gold)}
+.gpick .pro{margin-left:4px}
+.seg{display:grid;grid-template-columns:3.6em 1fr;gap:8px;align-items:center}
+.seg>span{font-size:14px;color:var(--soft)}
+.seg>div{display:flex;flex-wrap:wrap;gap:4px}
+.seg button{min-height:38px;padding:4px 10px;font-size:15px;background:#163f2b}
+.seg button[aria-checked=true],.parts button[aria-selected=true]{background:var(--gold);color:#0a2418}
+.parts{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.parts button{display:flex;align-items:center;gap:6px;min-height:40px;font-size:15px;padding:4px 8px;background:#163f2b}
+.parts i{width:14px;height:14px;flex:none;box-shadow:0 0 0 2px #0a2418}
+.sw{display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:6px}
+.sw button{min-height:40px;padding:0;background:var(--c);box-shadow:inset -3px -3px 0 #0004,inset 3px 3px 0 #fff4}
+.sw button:hover{background:var(--c);filter:brightness(1.1)}
+.sw button[aria-checked=true]{outline:3px solid var(--gold);outline-offset:2px}
+.ramp{display:flex;align-items:center;gap:4px;font-size:14px;color:var(--soft)}
+.ramp i{width:22px;height:22px}
+.ramp>span{margin-right:4px}
+.ramp label{margin-left:auto;display:flex;align-items:center;gap:6px}
+.ramp input{width:48px;height:36px;padding:0;border:2px solid #2d6b49;background:none;cursor:pointer}
 </style>
 </head>
 <body>
