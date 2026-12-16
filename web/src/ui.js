@@ -3,6 +3,7 @@ const { T, CLUBS, PUTTER, CARRY, TOTAL, PUTT, LIE_NAME } = FL;
 const $ = id => document.getElementById(id);
 const cv = $('cv'), cx = cv.getContext('2d');
 const mv = $('meter'), mx = mv.getContext('2d');
+const sv = $('spin'), sxg = sv.getContext('2d'); // striking-point ball
 const SW = 320, SH = 224, PX = 2;
 const osReduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let reduced = osReduced; // set from Settings below; defaults to the system setting
@@ -148,6 +149,7 @@ let TODAY = FL.holeNumberFor(new Date());
 let G = null; // { n, ranked, h, st, art }
 let mode = 'home';
 let aim = 0, club = 0, anim = null, follow = 0, hold = 0;
+let strike = { x: 0, y: 0 }; // striking point on the ball, -3..3 each way (x: - draw, + fade; y: - backspin, + topspin)
 let meter = { phase: 'idle', p: 0, power: 0, t0: 0 };
 let putt = { range: 10 };
 let view = null, intro = null, introEnd = 0;
@@ -289,8 +291,9 @@ function setupShot() {
   pickPuttRange();
   aim = G.escape ? G.escape.a : defaultAim();
   meter = { phase: 'idle', p: 0, power: 0, t0: 0 };
+  strike = { x: 0, y: 0 };
   follow = 0; hudKey = '';
-  hud(); drawMeter();
+  hud(); drawMeter(); drawSpin();
 }
 function pickPuttRange() {
   const d = puttLen(G.st, G.h, distTo(G.st, G.h));
@@ -410,6 +413,7 @@ function loadHole(i) {
 function cardOf(h, st) { return { n: h.n, slot: h.slot, par: h.par, s: st.strokes, holed: st.holed, pen: st.pen, hd: Math.round(st.holedDist * 10) / 10, ends: st.ends.slice(), shots: st.shots.slice() }; }
 function takeShot(power, e) {
   const shot = { c: club, a: FL.wrapA(aim), p: power, e };
+  if (club !== PUTTER) { if (strike.x) shot.sx = strike.x; if (strike.y) shot.sy = strike.y; }
   const { h, st } = G;
   const from = { x: st.x, y: st.y, lie: st.lie };
   const shotView = addressView(st.x, st.y, aim, club === PUTTER);
@@ -716,7 +720,7 @@ function settingsScreen(from) {
 const HELP = [
   ['The daily round', `<p>Every day brings two new holes. Everyone in the world gets the same two.</p><p>You get <b>one ranked round</b>. Your score is the total for both holes, and it counts as soon as you tee off. If you leave mid-round you can pick it up again later today.</p><p>Finish to get a share card, a streak and your place in the field. Practice the holes as often as you like afterwards.</p>`],
   ['Aim and club', `<p><b>Aim</b> with the ◀ ▶ buttons, the arrow keys, or by dragging sideways on the view. The map in the corner shows the whole hole and your aim line.</p><p><b>Clubs</b>: − and + (or ↑ ↓). The flashing marker on the course is where the ball lands with no wind. The best club is picked for you each shot.</p><p>Watch the <b>wind</b> box in the bottom corner: the arrow shows where it blows.</p>`],
-  ['The swing', `<div class="diag" aria-hidden="true"><i class="z0"></i><i class="z1"></i><i class="z2"></i><i class="z3"></i><em style="left:16%">1</em><em style="left:70%">2</em><em style="left:16.5%;top:62%">3</em></div><p>Three clicks: Space, the Swing button, or tap the meter.</p><ol><li><b>Start</b> the swing. The marker runs right.</li><li><b>Set power</b> where you want it. Past 100% goes further but is harder to time.</li><li><b>Snap</b>: stop the marker on the white line as it comes back. Early pulls left, late slices right.</li></ol>`],
+  ['The swing', `<div class="diag" aria-hidden="true"><i class="z0"></i><i class="z1"></i><i class="z2"></i><i class="z3"></i><em style="left:16%">1</em><em style="left:70%">2</em><em style="left:16.5%;top:62%">3</em></div><p>Three clicks: Space, the Swing button, or tap the meter.</p><ol><li><b>Start</b> the swing. The marker runs right.</li><li><b>Set power</b> where you want it. Past 100% goes further but is harder to time.</li><li><b>Snap</b>: stop the marker on the white line as it comes back. Early hooks left, late slices right, and a miss costs distance too.</li></ol><p>Past 100% the ball goes further, but the swing pulls left, the marker comes back faster and there's no perfect window: any miss is bigger.</p><p><b>Striking point</b>: tap the ball beside the Swing button (or W A S D, X to centre). Left of centre draws the ball (starts right, curves left), right fades it. Top gives topspin: lower and more roll. Bottom gives backspin: higher, it stops quickly and can spin back on the green. It resets after each shot.</p>`],
   ['Putting', `<p>Putting is two clicks: start, then set the power.</p><p>The meter scales to the putt. Its labels are yards on a flat green, and the blue tick is the power for the distance to the hole.</p><p>The grid shows the slope, and the yellow dots roll downhill. The info line under the view reads the break for you.</p>`],
   ['Hazards and scoring', `<p><b>Water</b> costs a stroke and you drop beside it. <b>Out of bounds</b> costs a stroke and you play again from the same spot.</p><p>Bunkers and trees cut your power. The Sand Wedge is the best club out of sand.</p><p>After ten strokes on a hole you pick up and score 11. Birdies and better get a cheer.</p>`],
   ['Controls', `<table class="keys"><tr><th>Swing</th><td>Space · Swing button · tap meter</td></tr><tr><th>Aim</th><td>← → (Shift for fine) · ◀ ▶ · drag the view</td></tr><tr><th>Club</th><td>↑ ↓ · − +</td></tr><tr><th>Pause</th><td>Esc or P · Menu button</td></tr><tr><th>Skip flyover</th><td>Tap the view · Space</td></tr></table><p>On a phone, turn it sideways for a bigger view with the controls beside it.</p>`],
@@ -978,23 +982,38 @@ function swingClick() {
     meter.phase = 'down'; meter.t0 = now; meter.flash = { p: meter.power, t: now }; AU.play('tick'); buzz(8);
   } else if (meter.phase === 'down') {
     const p = meter.p;
-    const win = assistOn() ? 2.4 : 0.8; // assist: a wider perfect window (practice only)
-    let e = Math.abs(p) < win ? 0 : Math.round(-p * 100 / (assistOn() ? 24 : 12));
-    e = Math.max(-100, Math.min(100, e));
+    const e = snapError(p);
     meter.phase = 'idle'; meter.flash = { p, t: now, perfect: e === 0 };
-    if (e === 0) toast('Perfect strike', 900);
+    strikeToast(meter.power, e);
     takeShot(meter.power, e);
   }
 }
+// The snap: where the marker was when the third click came, as a timing error for the shot.
+// Early (marker still above the line) hooks left, late slices right. A miss of 10% of the meter
+// (about 0.1 s) is the worst. Past 100% the perfect window shrinks to nothing and the marker comes
+// back faster, and core.js adds a pull and widens any miss on top (see strikeError there).
+const over = () => Math.max(0, meter.power - 100);
+function snapError(p) {
+  const win = assistOn() ? 2.4 : Math.max(0, 0.8 - over() * 0.08); // assist: a wider perfect window (practice only)
+  const e = Math.abs(p) <= win ? 0 : Math.round(-p * 100 / (assistOn() ? 20 : 10));
+  return Math.max(-100, Math.min(100, e));
+}
+function strikeToast(power, e) {
+  const ef = FL.strikeError({ p: power, e }), m = Math.abs(ef);
+  if (ef === 0) toast('Perfect strike', 900);
+  else if (power > 100 && m >= 20) toast(ef < 0 ? 'Overswing! Hooked left' : 'Overswing! Sliced right', 1300);
+  else if (m >= 45) toast(ef < 0 ? 'Hooked left' : 'Sliced right', 1200);
+  else if (m >= 15) toast(ef < 0 ? 'Pulled a little left' : 'Pushed a little right', 1000);
+}
 function tickMeter(now) {
   if (paused) return;
-  const sp = (club === PUTTER ? SPEED * 0.8 : SPEED) * (assistOn() ? 0.55 : 1);
+  const sp = (club === PUTTER ? SPEED * 0.8 : SPEED) * (assistOn() ? 0.55 : 1) * (meter.phase === 'down' ? 1 + over() * 0.04 : 1);
   if (meter.phase === 'up') {
     meter.p = (now - meter.t0) / 1000 * sp;
     if (meter.p >= 110) { meter.p = 110; meter.power = 110; if (club === PUTTER) { meter.phase = 'idle'; takeShot(puttP(110), 0); return; } meter.phase = 'down'; meter.t0 = now; }
   } else if (meter.phase === 'down') {
     meter.p = meter.power - (now - meter.t0) / 1000 * sp;
-    if (meter.p <= MLO) { meter.phase = 'idle'; takeShot(meter.power, 100); toast('Mistimed. Big slice.', 1400); }
+    if (meter.p <= MLO) { meter.phase = 'idle'; takeShot(meter.power, 100); toast('Missed the snap. Big slice.', 1400); }
   }
 }
 function drawMeter() {
@@ -1028,6 +1047,44 @@ function drawMeter() {
   ctl.classList.toggle('lock', (busy && !intro) || meter.phase !== 'idle'); // aim and club can't change now
   ctl.classList.toggle('busy', busy && !intro);
 }
+
+// ---------- striking point (PGA '96 style ball) ----------
+// Tap a spot on the ball, or W A S D to move it and X to centre it. Left of centre draws, right fades,
+// above gives topspin (lower, more roll), below backspin (higher, checks up). Not used for putts.
+const SPIN_LABEL = (x, y) => {
+  const side = x < 0 ? (x < -1 ? 'Draw' : 'Slight draw') : x > 0 ? (x > 1 ? 'Fade' : 'Slight fade') : '';
+  const sp = y < 0 ? (y < -1 ? 'Backspin' : 'Some backspin') : y > 0 ? (y > 1 ? 'Topspin' : 'Some topspin') : '';
+  return side && sp ? side + ', ' + sp.toLowerCase() : side || sp || 'Centre';
+};
+function drawSpin() {
+  const g = sxg, R = 22, c = 24, putt = club === PUTTER;
+  g.clearRect(0, 0, 48, 48);
+  g.fillStyle = '#0a2418'; g.beginPath(); g.arc(c, c, R + 1, 0, 2 * Math.PI); g.fill();
+  g.fillStyle = putt ? '#8a978f' : '#f4f4ee'; g.beginPath(); g.arc(c, c, R, 0, 2 * Math.PI); g.fill();
+  g.fillStyle = putt ? '#77837c' : '#d3d6cc'; // dimples
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) if (i * i + j * j < 7 && (i + j) % 2 === 0) g.fillRect(c + i * 7 - 1, c + j * 7 - 1, 2, 2);
+  g.fillStyle = '#9aa39c'; g.fillRect(c - R + 3, c, 2 * R - 6, 1); g.fillRect(c, c - R + 3, 1, 2 * R - 6);
+  if (!putt) {
+    const px = c + strike.x * 6, py = c - strike.y * 6;
+    g.fillStyle = '#111'; g.fillRect(px - 4, py - 4, 9, 9);
+    g.fillStyle = '#ff4d3d'; g.fillRect(px - 3, py - 3, 7, 7);
+  }
+  const lab = putt ? 'Putter: no spin' : SPIN_LABEL(strike.x, strike.y);
+  if ($('spin-l').textContent !== (putt ? '—' : lab)) $('spin-l').textContent = putt ? '—' : lab;
+  $('spin-b').setAttribute('aria-label', 'Striking point: ' + lab + '. Tap the ball, or W A S D, X to centre');
+}
+function setStrike(x, y) {
+  if (!canControl() || club === PUTTER) return;
+  x = Math.max(-FL.SPIN_MAX, Math.min(FL.SPIN_MAX, x)); y = Math.max(-FL.SPIN_MAX, Math.min(FL.SPIN_MAX, y));
+  if (x === strike.x && y === strike.y) return;
+  strike = { x, y }; AU.play('blip'); drawSpin();
+}
+sv.addEventListener('pointerdown', e => {
+  if (!primary(e)) return; e.preventDefault();
+  const r = sv.getBoundingClientRect(), u = ((e.clientX - r.left) / r.width * 48 - 24) / 6, v = -((e.clientY - r.top) / r.height * 48 - 24) / 6;
+  setStrike(Math.round(u), Math.round(v));
+});
+$('spin-b').addEventListener('click', e => { if (e.detail === 0) setStrike(0, 0); }); // Enter on the focused ball centres it
 
 // ---------- 3D view ----------
 // camera: position (x,y), height z (yards), yaw a (angle units), focal length f (px), horizon row hy
@@ -1493,7 +1550,7 @@ const primary = e => e.button === undefined || e.button === 0;
 $('swing').addEventListener('pointerdown', e => { if (!primary(e)) return; e.preventDefault(); swingClick(); });
 mv.addEventListener('pointerdown', e => { if (!primary(e)) return; e.preventDefault(); swingClick(); });
 const canControl = () => mode === 'play' && !paused && meter.phase === 'idle';
-const clubStep = d => { if (!canControl()) return; const was = club; club = Math.max(0, Math.min(PUTTER, club + d)); if (club === 0 && G.st.lie !== T.TEE) club = 1; if (club !== was) AU.play('blip'); pickPuttRange(); hudKey = ''; hud(); drawMeter(); };
+const clubStep = d => { if (!canControl()) return; const was = club; club = Math.max(0, Math.min(PUTTER, club + d)); if (club === 0 && G.st.lie !== T.TEE) club = 1; if (club !== was) AU.play('blip'); pickPuttRange(); hudKey = ''; hud(); drawMeter(); drawSpin(); };
 $('c-prev').addEventListener('click', () => clubStep(-1));
 $('c-next').addEventListener('click', () => clubStep(1));
 let aimHold = null;
@@ -1538,6 +1595,11 @@ addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight') { e.preventDefault(); aimStep(e.shiftKey ? 1 : 3); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); clubStep(-1); }
   else if (e.key === 'ArrowDown') { e.preventDefault(); clubStep(1); }
+  else if (/^[wasdxWASDX]$/.test(e.key)) {
+    const k = e.key.toLowerCase();
+    if (k === 'x') setStrike(0, 0);
+    else setStrike(strike.x + (k === 'a' ? -1 : k === 'd' ? 1 : 0), strike.y + (k === 'w' ? 1 : k === 's' ? -1 : 0));
+  }
 });
 $('h-menu').addEventListener('click', () => {
   AU.unlock();

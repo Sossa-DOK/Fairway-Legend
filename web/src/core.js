@@ -4,8 +4,10 @@
 // browsers and engines. Trig comes from SIN, a table built with plain arithmetic.
 // The same file can run in Node on a server to re-check a round's replay.
 
-const PHYS_VERSION = 'web-4'; // web-2: putter power in tenths of a percent. web-3: two holes a day (hole layouts changed).
+const PHYS_VERSION = 'web-5'; // web-2: putter power in tenths of a percent. web-3: two holes a day (hole layouts changed).
 // web-4: driver calibrated off the tee, wind strength per club, best candidate kept when no re-roll passes
+// web-5: real penalties for a mistimed snap and for overpowering past 100%; striking point (sx, sy) for
+// draw/fade and topspin/backspin. Hole layouts and bot fields are unchanged from web-4 (bots swing the web-4 way).
 const LAUNCH_UTC = Date.UTC(2026, 11, 15); // hole #1 = 15 Dec 2026 (each player's local date)
 const MAX_STROKES = 10;
 
@@ -77,24 +79,48 @@ const DT = 1 / 60, G = 10.7, DRAG = 0.16, WIND_K = 0.075;
 const CUP_R = 0.16, CUP_V = 2.3;
 
 // ---------- one shot ----------
-// shot = { c: club index, a: aim (0..1023), p: power % (0..110; putter 0..1100 in tenths), e: accuracy error (-100..100, + = slice right) }
-function simShot(h, from, lie, shot, rec) {
+// shot = { c: club index, a: aim (0..1023), p: power % (0..110; putter 0..1100 in tenths),
+//          e: timing error at the snap (-100..100, - = early: hook left, + = late: slice right),
+//          sx: striking point across the ball (-3..3, - = draw: curves left, + = fade: curves right),
+//          sy: striking point up the ball (-3..3, - = under the ball: backspin, + = over it: topspin) }
+// sx and sy may be left out (0). The putter ignores e, sx and sy.
+const SPIN_MAX = 3, OVER_HOOK = 2.5, OVER_SPREAD = 0.12, MISS_CURVE = 2.4, MISS_LOSS = 0.12;
+const SHAPE_CURVE = 1.5, SHAPE_START = 7, SPIN_LOFT = 0.03, SPIN_COST = 0.01;
+// the error that actually reaches the ball: going past 100% pulls the ball left (hook) and multiplies any
+// timing miss, so an overpowered swing is never free. Capped at 200 (a 110% swing snapped very late).
+function strikeError(shot) {
+  const over = shot.p > 100 ? shot.p - 100 : 0;
+  const ef = shot.e * (1 + over * OVER_SPREAD) - over * OVER_HOOK;
+  return ef < -200 ? -200 : ef > 200 ? 200 : ef;
+}
+function simShot(h, from, lie, shot, rec, legacy) {
   const club = CLUBS[shot.c];
   const putt = shot.c === PUTTER;
-  let e = shot.e; if (!putt && shot.p > 100) e = e * 1.5;
-  let a = shot.a + Math.round(e * 0.04);
+  const hs = putt ? 0 : (shot.sx || 0), vs = putt ? 0 : (shot.sy || 0); // striking point
+  let e, curve, a, loss = 1;
+  if (legacy) { // web-4 swing: only the bot field uses this, so hole layouts and fields stay as they were
+    e = shot.e; if (!putt && shot.p > 100) e = e * 1.5;
+    a = shot.a + Math.round(e * 0.04);
+    curve = club.curve * e / 100;
+  } else {
+    e = putt ? 0 : strikeError(shot);
+    // a draw starts right of the aim and curves back left; a fade the other way
+    a = shot.a + Math.round(e * 0.04 - hs * SHAPE_START * club.curve * 10);
+    curve = club.curve * (e * MISS_CURVE / 100 + hs * SHAPE_CURVE / SPIN_MAX);
+    loss = 1 - (e < 0 ? -e : e) / 100 * MISS_LOSS - (vs < 0 ? -vs : vs) * SPIN_COST; // a mishit comes off the face slower
+  }
   let power = putt ? Math.sqrt(shot.p / 1000) : shot.p / 100 * LIE_POWER[lie];
   if (!putt && shot.c === 7 && lie === T.SAND) power = shot.p / 100 * 0.9; // sand wedge loves bunkers
   if (shot.c === 0 && lie !== T.TEE) power *= 0.9;
-  const V = club.v * power;
+  const V = club.v * power * loss;
   let x = from.x, y = from.y, z = 0, vx, vy, vz;
   let flying = !putt;
   if (putt) { vx = V * isin(a); vy = -V * icos(a); vz = 0; }
   else {
-    const vh = V * icos(club.loft); vz = V * isin(club.loft);
+    const loft = Math.round(club.loft * (1 - vs * SPIN_LOFT)); // topspin flies lower, backspin higher
+    const vh = V * icos(loft); vz = V * isin(loft);
     vx = vh * isin(a); vy = -vh * icos(a);
   }
-  const curve = club.curve * e / 100;
   const wk = WIND_K * club.wind, wx = h.wind.x * h.wind.mph * wk, wy = h.wind.y * h.wind.mph * wk;
   const frames = rec ? [] : null;
   let firstBounce = true, carry = -1, steps = 0, out = null;
@@ -118,7 +144,16 @@ function simShot(h, from, lie, shot, rec) {
         z = 0;
         if (carry < 0) { const dx = x - sx, dy = y - sy; carry = Math.sqrt(dx * dx + dy * dy); }
         if (t === T.WATER) { out = 'water'; break; }
-        let k = BOUNCE_K[t]; if (firstBounce) k = k * club.bite + (1 - club.bite) * k * 0.35;
+        let k = BOUNCE_K[t];
+        if (firstBounce) {
+          k = k * club.bite + (1 - club.bite) * k * 0.35;
+          // spin acts on the first bounce: topspin skips on, backspin checks up and, on a green, can draw back
+          if (vs !== 0) {
+            const soft = t === T.GREEN || t === T.FRINGE;
+            k = k * (1 + vs * (soft ? 0.45 : 0.25));
+            if (k > 0.92) k = 0.92;
+          }
+        }
         firstBounce = false;
         vz = -vz * BOUNCE_E[t]; vx *= k; vy *= k;
         if (vz < 1.6) { vz = 0; flying = false; }
@@ -163,7 +198,7 @@ function cupCheck(h, x0, y0, x1, y1, speed) {
 function flatSim(club, p, lieT) {
   const g = new Proxy({}, { get: () => lieT });
   const h = { W: 4000, H: 4000, grid: g, wind: { x: 0, y: 0, mph: 0 }, slope: { x: 0, y: 0 }, pin: { x: -99, y: -99 } };
-  return simShot(h, { x: 2000, y: 3900 }, club === 0 ? T.TEE : T.FAIR, { c: club, a: 0, p, e: 0 }, false);
+  return simShot(h, { x: 2000, y: 3900 }, club === 0 ? T.TEE : T.FAIR, { c: club, a: 0, p, e: 0 }, false, true);
 }
 (function () {
   for (let c = 0; c < PUTTER; c++) {
@@ -287,9 +322,11 @@ function genCandidate(n, suffix, slot) {
 
 // ---------- round state + replay ----------
 function newRound(h) { return { x: h.tee.x, y: h.tee.y, lie: T.TEE, strokes: 0, pen: 0, shots: [], ends: [], done: false, holed: false, holedDist: 0 }; }
-function applyShot(h, st, shot, rec) {
-  const res = simShot(h, { x: st.x, y: st.y }, st.lie, shot, rec);
-  st.shots.push({ c: shot.c, a: shot.a, p: shot.p, e: shot.e });
+function applyShot(h, st, shot, rec, legacy) {
+  const res = simShot(h, { x: st.x, y: st.y }, st.lie, shot, rec, legacy);
+  const s = { c: shot.c, a: shot.a, p: shot.p, e: shot.e };
+  if (shot.sx) s.sx = shot.sx; if (shot.sy) s.sy = shot.sy; // left out when 0, so replays stay short
+  st.shots.push(s);
   st.strokes += 1;
   if (res.out === 'water') {
     st.strokes += 1; st.pen += 1;
@@ -341,7 +378,7 @@ function botRounds(h, count, seed) {
   const r = rng(seed), scores = [];
   for (let i = 0; i < count; i++) {
     const st = newRound(h);
-    while (!st.done) applyShot(h, st, botShot(h, st, r), false);
+    while (!st.done) applyShot(h, st, botShot(h, st, r), false, true);
     scores.push(st.holed ? st.strokes : MAX_STROKES + 1);
   }
   return scores;
@@ -369,5 +406,5 @@ function getHole(n, slot) {
   return h;
 }
 
-const FL = { PHYS_VERSION, T, LIE_NAME, CLUBS, PUTTER, CARRY, TOTAL, PUTT, MAX_STROKES, isin, icos, iatan2, wrapA, hashStr, rng, terrainAt, simShot, applyShot, newRound, replayRound, getHole, genCandidate, botRounds, holeNumberFor, dateForHole, weekdayOf, DAY_NAMES, powerFor };
+const FL = { PHYS_VERSION, T, LIE_NAME, CLUBS, PUTTER, CARRY, TOTAL, PUTT, MAX_STROKES, SPIN_MAX, strikeError, isin, icos, iatan2, wrapA, hashStr, rng, terrainAt, simShot, applyShot, newRound, replayRound, getHole, genCandidate, botRounds, holeNumberFor, dateForHole, weekdayOf, DAY_NAMES, powerFor };
 if (typeof module !== 'undefined') module.exports = FL;
