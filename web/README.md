@@ -12,7 +12,9 @@ It is one HTML page with no dependencies.
 | `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
 | `src/audio.js` | Sound effects, chiptune menu music and course ambience, all synthesised with Web Audio (no sound files). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |
-| `src/build.py` | Builds `index.html` from the files above. |
+| `src/portal.js` | Optional CrazyGames SDK hooks (gameplay start/stop, happytime). Does nothing unless the portal flag is set. |
+| `src/build.py` | Builds `index.html` from the files above. `--portal crazygames` writes `crazygames/index.html` instead, with the SDK script tag. |
+| `tools/make-digits.py` | Rebuilds the embedded "FL Digits" font (clear 0-9 in front of Pixelify Sans) inside `src/shell.html`. |
 | `index.html` | The built game. Open it in a browser. |
 | `tools/verify-replay.js` | Re-simulates a round from its replay data, as a server would. |
 | `tools/check-determinism.js` | Prints a fingerprint of holes, bot fields and shots. Compare it across machines. |
@@ -28,7 +30,8 @@ node web/tools/check-determinism.js
 
 ## Screens and controls
 
-Title → how-to-play (first visit only) → menu. The menu has the ranked round, Practice (yesterday,
+Title → menu. On a first visit, Press start goes straight to a warm-up hole (yesterday's first hole,
+practice only) with tips on screen, then offers the ranked round. The menu has the ranked round, Practice (yesterday,
 today after your ranked round, and an archive of the last year), The Back 18, Stats, How to play and
 Settings. Menu or Esc pauses a hole. Leaving the tab pauses too.
 
@@ -89,3 +92,14 @@ version, and `verify-replay.js` refuses a mismatch.
 - Friends leagues.
 - Accounts and payments (the Back 18 is marked Pro but is free for now).
 - Streaks and results live in the browser's localStorage (`fld.v1`).
+
+## CrazyGames build
+
+```sh
+python3 web/src/build.py --portal crazygames   # writes web/crazygames/index.html
+```
+
+That build loads the CrazyGames SDK v3 and calls `gameplayStart` while a hole is being played and
+`gameplayStop` on menus, pauses and hidden tabs, plus `happytime` on a birdie or better. Any other build,
+or the same page with the SDK missing or in its `disabled` environment, plays as normal. To try the
+hooks elsewhere, open the page with `?portal=crazygames` (add `&useLocalSdk=true` off localhost).

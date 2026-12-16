@@ -6,7 +6,7 @@ const mv = $('meter'), mx = mv.getContext('2d');
 const SW = 320, SH = 224, PX = 2;
 const osReduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let reduced = osReduced; // set from Settings below; defaults to the system setting
-let FF = '"Pixelify Sans", monospace'; // canvas font; "Plain text" swaps it
+let FF = '"FL Digits", "Pixelify Sans", monospace'; // canvas font; "Plain text" swaps it
 const LIEF = [0.55, 0.86, 1, 1, 0.62, 1, 1, 1];
 const TAU = Math.PI * 2;
 const BUILD = '2026-12-16';
@@ -21,7 +21,7 @@ const S = save.settings = Object.assign({}, DEFAULTS, save.settings || {});
 // accessibility and battery settings that change the page itself
 function applyA11y() {
   reduced = !!S.calm;
-  FF = S.plain ? 'system-ui, sans-serif' : '"Pixelify Sans", monospace';
+  FF = S.plain ? 'system-ui, sans-serif' : '"FL Digits", "Pixelify Sans", monospace';
   const c = document.body.classList;
   c.toggle('calm', reduced); c.toggle('plain', !!S.plain); c.toggle('noshapes', !S.shapes);
 }
@@ -314,8 +314,25 @@ function suggestedMeter() {
 // G = { kind: 'daily' | 'practice' | 'back18', ranked, list: [{n, slot}], idx, cards: [], h, st, art, challenge }
 const dayList = n => [{ n, slot: 1 }, { n, slot: 2 }];
 const back18List = start => { const l = []; for (let d = start - 8; d <= start; d++) l.push(...dayList(d)); return l; };
+// First visit: one click on the title puts the player on a practice tee (yesterday's first hole),
+// with tips on screen. Their ranked round stays untouched for when they're ready.
+function warmUp() { startRound('practice', [{ n: TODAY - 1, slot: 1 }], false, { warmup: true }); }
+let coachTip = '';
+function coach() {
+  const el = $('toast');
+  if (!G || !G.warmup || mode !== 'play' || paused || intro) { if (coachTip && el.textContent === coachTip) el.hidden = true; coachTip = ''; return; }
+  if (!el.hidden && el.textContent !== coachTip) return; // let shot news show first
+  const touch = matchMedia('(hover: none)').matches, sw = touch ? 'Tap Swing' : 'Press Space';
+  const t = meter.phase === 'up' ? (club === PUTTER ? 'Again to set the putt\'s power: the blue tick is the distance' : 'Again to set the power. The blue tick is the distance to the pin')
+    : meter.phase === 'down' ? 'Again as the marker crosses the white line'
+    : club === PUTTER ? 'Putting: ' + sw.toLowerCase() + ' to start, again to set power'
+    : G.st.strokes === 0 ? 'Warm-up hole. ' + sw + ' to start your swing'
+    : (touch ? '◀ ▶ aim, − + change club. ' : '← → aim, ↑ ↓ change club. ') + 'Then swing';
+  if (t !== coachTip || el.hidden) { coachTip = t; toast(t, 60000); }
+}
 function holeTitle() {
   if (!G) return '';
+  if (G.warmup) return 'Warm-up hole';
   if (G.kind === 'back18') return 'Back 18 · Hole ' + (G.idx + 1);
   const n = G.list[0].n;
   const pre = G.ranked ? dayLabel(n) : n === TODAY - 1 ? 'Yesterday' : 'Practice ' + (n >= 1 ? '#' + n : dateLabel(n));
@@ -358,8 +375,8 @@ function loadHole(i) {
   AU.music(null); AU.ambience(true, h.wind.mph);
   if (st.done) return finishHole();
   setupShot();
-  intro = reduced || !S.fly || st.strokes > 0 ? null : { t: 0 };
-  if (!intro) banner = { text: 'HOLE ' + (i + 1), sub: 'PAR ' + h.par + ' · ' + h.len + ' YDS', t: performance.now(), ms: 1600 };
+  intro = reduced || !S.fly || G.warmup || st.strokes > 0 ? null : { t: 0 };
+  if (!intro) banner = { text: G.warmup ? 'WARM-UP' : 'HOLE ' + (i + 1), sub: 'PAR ' + h.par + ' · ' + h.len + ' YDS', t: performance.now(), ms: 1600 };
 }
 function cardOf(h, st) { return { n: h.n, slot: h.slot, par: h.par, s: st.strokes, holed: st.holed, pen: st.pen, hd: Math.round(st.holedDist * 10) / 10, ends: st.ends.slice(), shots: st.shots.slice() }; }
 function takeShot(power, e) {
@@ -384,7 +401,7 @@ function endAnim() {
   if (res.out === 'holed') {
     const diff = st.strokes - h.par, name = scoreName(st.strokes, h.par, true);
     toast('In the hole! ' + name + '.', 2200);
-    if (diff <= -1 || st.strokes === 1) { AU.play('fanfare', { big: diff <= -2 || st.strokes === 1 }, 0.3); AU.play('applause', { n: diff <= -2 ? 1 : 0.8 }, 0.2); burst(diff <= -2 ? 120 : 70); }
+    if (diff <= -1 || st.strokes === 1) { AU.play('fanfare', { big: diff <= -2 || st.strokes === 1 }, 0.3); AU.play('applause', { n: diff <= -2 ? 1 : 0.8 }, 0.2); burst(diff <= -2 ? 120 : 70); if (!G.warmup) PORTAL.happy(); }
     else if (diff === 0) AU.play('applause', { n: 0.4 }, 0.2);
     else if (diff >= 2) AU.play('groan', null, 0.2);
     banner = { text: name.toUpperCase() + '!', t: now, ms: 2200, gold: diff <= 0 };
@@ -771,6 +788,15 @@ function showBetween() {
     </div>`, 'between');
 }
 function showPracticeEnd(tot, par) {
+  if (G.warmup) return showOverlay(`
+    <div class="card result">
+      <p class="kick">Warm-up · par ${par}</p>
+      <h1>${scoreName(tot, par, G.cards[0].holed)}</h1>
+      <p class="facts">That one didn't count. Today's two holes are ready: one ranked try, and your score is the total.</p>
+      <button class="big" data-act="ranked" autofocus>Tee off: ranked round</button>
+      <div class="two"><button data-act="warmup">Another warm-up</button><button data-act="help">How to play</button></div>
+      <button data-act="home">Menu</button>
+    </div>`, 'result');
   showOverlay(`
     <div class="card result">
       <p class="kick">Practice · ${dayLabel(G.list[0].n)}</p>
@@ -829,7 +855,8 @@ $('ov').addEventListener('click', ev => {
   if (a !== 'reset') resetArmed = false;
   const quiet = ['copy', 'replay', 'start'];
   if (quiet.indexOf(a) < 0) AU.play(a === 'home' || a === 'pause' ? 'back' : 'select');
-  if (a === 'start') { AU.play('start'); AU.music('title'); if (!save.seenHelp) { save.seenHelp = true; persist(); helpScreen(0, 'first'); } else home(); }
+  if (a === 'start') { AU.play('start'); AU.music('title'); if (!save.seenHelp) { save.seenHelp = true; persist(); warmUp(); } else home(); }
+  else if (a === 'warmup') warmUp();
   else if (a === 'ranked') startRound('daily', dayList(TODAY), true);
   else if (a === 'result') showResult(TODAY);
   else if (a === 'practice') practiceScreen();
@@ -1186,7 +1213,7 @@ function drawInfo() {
   const h = G.h, st = G.st;
   cx.font = '10px ' + FF; cx.textAlign = 'left'; cx.textBaseline = 'top';
   box(5, 5, 104, 39);
-  cx.fillStyle = '#ffd23f'; cx.fillText((G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
+  cx.fillStyle = '#ffd23f'; cx.fillText((G.warmup ? 'WARM-UP' : G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
   cx.fillStyle = '#f2f7ee'; cx.fillText(h.len + ' YDS', 10, 19);
   cx.fillText(mode === 'home' || mode === 'result' || mode === 'between' || intro ? 'FLYOVER' : anim || mode === 'wait' ? 'SHOT ' + st.shots.length : 'SHOT ' + (st.strokes + 1) + '   ' + Math.round(distTo(st, h)) + ' TO PIN', 10, 30);
   box(5, SH - 30, 60, 25);
@@ -1283,6 +1310,7 @@ function loop(now) {
   const cap = calmScene || lowPower() ? 1000 / 30 : 0;
   if (cap && now - lastFrame < cap - 4) { if (meter.phase !== 'idle') { tickMeter(now); drawMeter(); } return; }
   lastFrame = now; renders++;
+  PORTAL.gameplay((mode === 'play' || mode === 'anim' || mode === 'wait') && !paused && !document.hidden);
   treeFar = lowPower() ? 220 : 330;
   const t0 = performance.now();
   try { frame(now); } catch (e) { if (loopErr++ < 3) console.error(e); }
@@ -1324,6 +1352,7 @@ function frame(now) {
       hud();
     }
     if (view) render(now);
+    coach();
   }
   if (mode === 'play' || meter.phase !== 'idle') drawMeter();
   if (now - cdLast > 500) { cdLast = now; for (const c of document.querySelectorAll('#ov .cd')) c.textContent = countdown(); if (mode === 'home' && FL.holeNumberFor(new Date()) !== TODAY && screen === 'home') home(); }
