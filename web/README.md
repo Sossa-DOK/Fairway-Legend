@@ -63,6 +63,13 @@ glides to the new address view (a fade if it's a long way). Banners, menus, toas
 All of it is drawn from the recorded flight frames and never feeds into a shot. Reduce motion turns off the
 glides, fades and pans (the landing camera becomes a plain cut) and the CSS animations.
 
+The golfer holds his address while the three-click meter runs. Once the shot is set he swings in one motion
+(takeaway, top, downswing, impact, follow-through, finish) and the ball leaves at impact. How far he takes it back
+follows the power, with a little overswing past 100%; putts are a short pendulum stroke. The pose comes from
+keyframes in `ui.js` (`SWING_K`, `PUTT_K`) with smooth curves between them, and the figure is drawn to a small
+canvas and outlined. The shot itself is worked out (and saved, in a ranked round) the moment you click; the swing
+only decides when it is shown.
+
 ## Online play (optional)
 
 Off by default. Set a server address in Settings, or open the page with `?server=https://your-server`.
