@@ -259,7 +259,9 @@ function hud() {
   const onGreen = club === PUTTER && (st.lie === T.GREEN || st.lie === T.FRINGE);
   const key = [G.kind, G.idx, G.ranked, st.strokes, st.lie, club, putt.range, Math.round(st.x * 10), mode, assistOn()].join();
   if (key === hudKey) return; hudKey = key;
-  $('h-hole').textContent = holeTitle();
+  // the bar shows the short form; the day/practice prefix hides on narrow phones
+  const ht = holeTitle(), cut = ht.lastIndexOf(' · ');
+  $('h-hole').innerHTML = cut > 0 ? `<span class="hd">${esc(ht.slice(0, cut))} · </span>${esc(ht.slice(cut + 3))}` : esc(ht);
   $('h-stroke').textContent = st.done ? 'Done' : 'Shot ' + (st.strokes + 1);
   $('h-mode').textContent = G.ranked ? 'Ranked' : assistOn() ? 'Practice · Assist' : 'Practice';
   $('h-mode').className = G.ranked ? 'tag rk' : 'tag';
@@ -502,7 +504,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 // ---------- overlays and menus ----------
 // The overlay sits below the view in portrait, and beside it in landscape, so the
 // course keeps flying past behind every menu.
-const landscape = matchMedia('(orientation: landscape) and (max-height: 560px)');
+const landscape = matchMedia('(orientation: landscape) and (max-height: 560px), (min-width: 900px) and (min-height: 561px) and (orientation: landscape)');
 function placeOverlay() {
   const st = document.querySelector('.stage'), ov = $('ov');
   if (landscape.matches) { ov.style.top = st.offsetTop + 'px'; ov.style.left = (st.offsetLeft + st.offsetWidth + 10) + 'px'; }
@@ -565,10 +567,11 @@ function home() {
       <p class="facts"><b>Par ${h1.par + h2.par}</b> · hole 1: par ${h1.par}, ${h1.len} yd · hole 2: par ${h2.par}, ${h2.len} yd</p>
       ${main}
       <p class="note">${r ? `You shot ${r.s} (${vp(r.s - r.par)}). New holes in <span class="cd">${countdown()}</span>.` : tk ? 'Your ranked round is in progress. Pick up where you left off.' : 'One ranked attempt at both holes. It counts as soon as you tee off.'}</p>
+      <p class="wklab"><span>This week</span><b>${wk.played ? vp(wk.tot) : ''}</b></p>
       <div class="week" aria-label="This week">${wk.days.map((d, i) => `<span class="${d.today ? 'on' : ''}" style="--h:${6 + i * 3}px"><i></i>${DAYS[i]}<b>${d.r ? vp(d.r.s - d.r.par) : d.future ? '' : '–'}</b></span>`).join('')}</div>
       <nav class="menu">
         <button data-act="practice">Practice<small>Yesterday and the archive</small></button>
-        <button data-act="b18s">The Back 18 <span class="pro">Pro</span><small>18 holes, challenge a friend</small></button>
+        <button data-act="b18s"><span>The Back 18<span class="pro">Pro</span></span><small>18 holes, challenge a friend</small></button>
         <button data-act="stats">Stats<small>Streaks and history</small></button>
         <button data-act="help">How to play<small>Swing, putting, scoring</small></button>
         <button class="wide" data-act="settings">Settings<small>Sound, music, controls</small></button>
@@ -983,8 +986,13 @@ function drawMeter() {
   if (sp !== null) { g.fillStyle = '#5ec8ff'; const x = Math.round(mpx(sp)); g.fillRect(x - 3, 0, 7, 2); g.fillRect(x - 2, 2, 5, 2); g.fillRect(x - 1, 4, 3, 3); }
   if (meter.phase === 'down') { g.fillStyle = '#fff'; g.fillRect(Math.round(mpx(meter.power)), 8, 2, 22); }
   if (meter.phase !== 'idle') { g.fillStyle = '#111'; const x = Math.round(mpx(meter.p)); g.fillRect(x - 2, 4, 5, 30); g.fillStyle = '#fff'; g.fillRect(x - 1, 5, 3, 28); }
-  const lab = meter.phase === 'idle' ? (isPutt ? 'Putt' : 'Swing') : meter.phase === 'up' ? 'Set power' : 'Snap!';
+  const busy = mode !== 'play' || paused || !!intro;
+  const lab = busy ? (intro ? 'Skip flyover' : mode === 'anim' || mode === 'wait' ? '…' : isPutt ? 'Putt' : 'Swing')
+    : meter.phase === 'idle' ? (isPutt ? 'Putt' : 'Swing') : meter.phase === 'up' ? 'Set power' : 'Snap!';
   if ($('swing').textContent !== lab) $('swing').textContent = lab;
+  const ctl = document.querySelector('.ctrl');
+  ctl.classList.toggle('lock', (busy && !intro) || meter.phase !== 'idle'); // aim and club can't change now
+  ctl.classList.toggle('busy', busy && !intro);
 }
 
 // ---------- 3D view ----------
@@ -1354,7 +1362,7 @@ function frame(now) {
     if (view) render(now);
     coach();
   }
-  if (mode === 'play' || meter.phase !== 'idle') drawMeter();
+  if (mode === 'play' || mode === 'anim' || meter.phase !== 'idle') drawMeter();
   if (now - cdLast > 500) { cdLast = now; for (const c of document.querySelectorAll('#ov .cd')) c.textContent = countdown(); if (mode === 'home' && FL.holeNumberFor(new Date()) !== TODAY && screen === 'home') home(); }
 }
 

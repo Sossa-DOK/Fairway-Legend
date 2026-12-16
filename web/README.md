@@ -53,7 +53,7 @@ distance by itself. Ball flight plays back by time, so the frame rate never chan
 requests and works in a sandboxed, cross-origin iframe without storage (results then last for the visit).
 
 Phones: upright, the controls sit at the bottom near your thumbs; sideways, the view is on the left and
-the controls on the right.
+the controls on the right. Wide desktop windows use the same side-by-side layout, so menus are never pushed below the fold.
 
 ## Online play (optional)
 
