@@ -35,6 +35,20 @@ Settings. Menu or Esc pauses a hole. Leaving the tab pauses too.
 Settings: mute, effects / music / ambience volume, hole flyover, power hint, vibration, the online
 server address, and a reset. They are stored in `fld.v1` under `settings`.
 
+Accessibility settings: **Timing assist** (slower meter, wider snap window; practice rounds only, never
+ranked or the Back 18, and the HUD says "Practice · Assist"), **Reduce motion** (defaults to the system
+setting), **Score shapes** (circle birdie, square bogey and so on, as well as colour), **Plain text** (a
+system font instead of the pixel font, clearer at small sizes) and **Battery saver**. Keyboard-only play
+works: Tab reaches every button, Enter or Space presses it, and Space, arrows and Esc play the hole.
+
+## Performance
+
+Menus and the flyover behind them draw at 30 fps. Play draws at the screen's rate, unless Battery saver
+is on or the view takes over 14 ms to draw on this device; then it drops to 30 fps and a shorter tree
+distance by itself. Ball flight plays back by time, so the frame rate never changes a shot. The page is one
+~150 KB file with the Pixelify Sans font (SIL Open Font License 1.1) embedded, so it makes no outside
+requests and works in a sandboxed, cross-origin iframe without storage (results then last for the visit).
+
 Phones: upright, the controls sit at the bottom near your thumbs; sideways, the view is on the left and
 the controls on the right.
 
