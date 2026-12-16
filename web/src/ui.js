@@ -150,7 +150,7 @@ let mode = 'home';
 let aim = 0, club = 0, anim = null, follow = 0, hold = 0;
 let meter = { phase: 'idle', p: 0, power: 0, t0: 0 };
 let putt = { range: 10 };
-let view = null, intro = null;
+let view = null, intro = null, introEnd = 0;
 let toastTimer = 0;
 
 // ---------- palette + art ----------
@@ -230,7 +230,7 @@ const CLOUDS = Array.from({ length: 9 }, (_, i) => ({ u: nz(i, 1) / 256, y: 8 + 
 
 // ---------- helpers ----------
 const distTo = (st, h) => { const dx = h.pin.x - st.x, dy = h.pin.y - st.y; return Math.sqrt(dx * dx + dy * dy); };
-const yd = v => Math.round(v) + ' yd';
+const yd = v => (v < 5 ? (Math.round(v * 10) / 10).toFixed(1) : Math.round(v)) + ' yd'; // short putts read 0.6 yd, not 0 yd
 const lieF = () => club === PUTTER ? 1 : LIEF[G.st.lie] * (club === 0 && G.st.lie !== T.TEE ? 0.9 : 1);
 function scoreName(s, par, holed) {
   if (!holed) return 'Picked up';
@@ -248,7 +248,7 @@ function readBreak() {
   const ux = dx / d, uy = dy / d;
   const along = h.slope.x * ux + h.slope.y * uy, cross = h.slope.x * -uy + h.slope.y * ux;
   const word = v => Math.abs(v) < 0.35 ? 'slight ' : 'strong ';
-  const a = Math.abs(along) < 0.12 ? 'Flat' : word(along) + (along > 0 ? 'downhill' : 'uphill');
+  const a = Math.abs(along) < 0.12 ? 'Level' : word(along) + (along > 0 ? 'downhill' : 'uphill');
   const c = Math.abs(cross) < 0.12 ? 'straight' : word(cross) + 'break ' + (cross > 0 ? 'left to right' : 'right to left');
   return a.charAt(0).toUpperCase() + a.slice(1) + ', ' + c;
 }
@@ -282,15 +282,33 @@ function setupShot() {
     if (club < 0) club = st.lie === T.TEE ? 0 : st.lie === T.FAIR ? 1 : 3;
     if (st.lie === T.SAND && d < 60) club = 7;
   }
+  G.escape = st.lie === T.TREES ? treeEscape() : null;
+  if (G.escape) club = G.escape.d > 14 ? 5 : 6; // deep in the trees: a 9 iron hit hard climbs over them; near the edge, a wedge punch
   pickPuttRange();
-  aim = defaultAim();
+  aim = G.escape ? G.escape.a : defaultAim();
   meter = { phase: 'idle', p: 0, power: 0, t0: 0 };
   follow = 0; hudKey = '';
   hud(); drawMeter();
 }
 function pickPuttRange() {
-  const d = distTo(G.st, G.h);
+  const d = puttLen(G.st, G.h, distTo(G.st, G.h));
   putt.range = [4, 8, 12, 20, 30].find(r => r >= d * 1.35) || 30;
+}
+// In the trees, a shot at the pin through the forest gets knocked down every 15 yards. Find the
+// shortest way back out to open ground, leaning toward the hole. Null when the way to the pin is open.
+function treeEscape() {
+  const { h, st } = G, d0 = distTo(st, h);
+  const out = a => { const ux = FL.isin(a), uy = -FL.icos(a); for (let r = 1; r <= 80; r++) { const t = FL.terrainAt(h, st.x + ux * r, st.y + uy * r); if (t === T.OB) return null; if (t !== T.TREES) return { r, x: st.x + ux * r, y: st.y + uy * r }; } return null; };
+  const toPin = FL.iatan2(h.pin.x - st.x, h.pin.y - st.y), straight = out(toPin);
+  if (straight && straight.r <= 12) return null;
+  let best = null;
+  for (let a = 0; a < 1024; a += 8) {
+    const o = out(a); if (!o) continue;
+    const dx = h.pin.x - o.x, dy = h.pin.y - o.y, gain = Math.sqrt(dx * dx + dy * dy) - d0;
+    const cost = o.r + 0.3 * Math.max(0, gain);
+    if (!best || cost < best.cost) best = { a, d: o.r, cost };
+  }
+  return best;
 }
 function defaultAim() {
   const { h, st } = G;
@@ -302,12 +320,19 @@ function defaultAim() {
   for (let i = 0; i < 8; i++) { const ddx = h.centerX(ty) - st.x, ddy = ty - st.y; if (Math.sqrt(ddx * ddx + ddy * ddy) > reach) ty += 8; }
   return FL.iatan2(h.centerX(ty) - st.x, ty - st.y);
 }
+// yards of flat green that a putt of distance d is worth: the fringe slows the ball about 2.7 times as much
+function puttLen(st, h, d) {
+  let fr = 0; const steps = Math.ceil(d / 0.25);
+  for (let i = 0; i < steps; i++) { const k = (i + 0.5) / steps; if (FL.terrainAt(h, st.x + (h.pin.x - st.x) * k, st.y + (h.pin.y - st.y) * k) === T.FRINGE) fr += d / steps; }
+  return d + fr * (4.5 / 1.65 - 1);
+}
 // putting meter value (0..110 on screen) -> stored putter power (tenths of a percent)
 const puttP = m => Math.max(1, Math.min(1100, Math.round(m / 100 * putt.range / PUTT[1000] * 1000)));
 function suggestedMeter() {
   const { h, st } = G, d = distTo(st, h);
-  if (club === PUTTER) return Math.min(110, (d + 0.4) / putt.range * 100);
+  if (club === PUTTER) return Math.min(110, (puttLen(st, h, d) + 0.4) / putt.range * 100);
   const lf = lieF(), full = CARRY[club][100] * lf;
+  if (G.escape && Math.abs(((aim - G.escape.a) % 1024 + 1536) % 1024 - 512) < 24) return G.escape.d > 14 ? 100 : FL.powerFor(CARRY[club], (G.escape.d + 8) / lf);
   if (full < d - 4) return null;
   return FL.powerFor(CARRY[club], (d - 3) / lf);
 }
@@ -742,7 +767,7 @@ function resume() {
 function shareText(n, r) {
   const hs = resHoles(r), sk = streaks(), wk = week();
   const f = dayField(n), mine = hs.reduce((a, c) => a + capS(c), 0);
-  const o = r.online, place = o && o.players >= 30 ? `Top ${o.topPercent}% of ${o.players}` : `Top ${fieldTop(f, mine)}% vs bots`;
+  const o = r.online, top = fieldTop(f, mine), place = o && o.players >= 30 ? `Top ${o.topPercent}% of ${o.players}` : top <= 50 ? `Top ${top}% vs bots` : `Beat ${100 - top}% of bots`;
   return `Fairway Legend #${n}  Par ${r.par}\n${vp(r.s - r.par)} (${r.s})  ·  ${place}\n` +
     hs.map((c, i) => `${i + 1}  ${squares(c)}`).join('\n') + `\nStreak ${sk.cur}  ·  Week ${vp(wk.tot)}`;
 }
@@ -886,6 +911,8 @@ $('ov').addEventListener('click', ev => {
     }
     const c = parseCode(raw);
     if (!c) { $('code-msg').textContent = 'That code doesn\'t look right. It starts with FL18- and has 18 scores.'; AU.play('error'); return; }
+    // a friend ahead of you in time can send holes you haven't had yet: no previews of a ranked day
+    if (c.start > TODAY || (c.start === TODAY && !save.results[TODAY])) { $('code-msg').textContent = c.start > TODAY ? 'That challenge includes holes from a day you haven\'t reached yet. Try it tomorrow.' : 'That challenge includes today\'s holes. Play your ranked round first, then take it.'; AU.play('error'); return; }
     startRound('back18', back18List(c.start), false, { challenge: c });
   }
   else if (a === 'stats') statsScreen();
@@ -934,11 +961,12 @@ const MLO = -15, MHI = 110, SPEED = 100 / 0.95; // % per second
 const mpx = p => 18 + (p - MLO) / (MHI - MLO) * 324;
 let assistToldFor = false;
 function swingClick() {
-  if (intro) { intro = null; return; }
+  if (intro) { intro = null; introEnd = performance.now(); return; }
   if (S.assist && mode === 'play' && G && !assistOn() && !assistToldFor) { assistToldFor = true; toast(G.ranked ? 'Timing assist is off in ranked rounds' : 'Timing assist is off in the Back 18', 1800); }
   if (mode !== 'play' || paused) return;
   AU.unlock();
   const now = performance.now();
+  if (meter.phase === 'idle' && now - introEnd < 350) return; // a press meant to skip the flyover as it ends shouldn't start a swing
   if (meter.phase === 'idle') { meter = { phase: 'up', p: 0, power: 0, t0: now }; AU.play('tick'); buzz(8); }
   else if (meter.phase === 'up') {
     meter.power = Math.max(1, Math.min(110, Math.round(meter.p)));
@@ -1000,7 +1028,7 @@ function drawMeter() {
 function addressView(x, y, a, isPutt) {
   const fx = FL.isin(a), fy = -FL.icos(a);
   if (isPutt) return { x: x - fx * 4.2, y: y - fy * 4.2, z: 2.6, a, f: 250, hy: 46 };
-  return { x: x - fx * 4.6, y: y - fy * 4.6, z: 2.1, a, f: 170, hy: 76 };
+  return { x: x - fx * 4.6, y: y - fy * 4.6, z: 2.1, a, f: 170, hy: 76, near: 3.5 }; // near: don't let a tree behind the ball hide the golfer
 }
 const floorImg = cx.createImageData(SW, SH), floor32 = new Uint32Array(floorImg.data.buffer);
 const SKY32 = []; { const rows = 120; for (let y = 0; y < rows; y++) SKY32.push(rgba32(...hex(SKY[Math.min(SKY.length - 1, Math.floor(y / 76 * SKY.length))]))); }
@@ -1058,7 +1086,7 @@ function render(now) {
   const ball = anim ? frameAt(anim) : { x: G.st.x, y: G.st.y, z: 0 };
   for (const t of art.trees) {
     const dx = t.x - v.x, dy = t.y - v.y, d = dx * fx + dy * fy;
-    if (d < 1.5 || d > treeFar) continue;
+    if (d < (v.near || 1.5) || d > treeFar) continue;
     const lat = dx * rx + dy * ry; if (Math.abs(lat) > d * 1.1 + 10) continue;
     spr.push({ d, t, lat });
   }
@@ -1287,7 +1315,7 @@ function flyView(h, u) {
   const y = h.teeY + 10 - Math.min(1, u) * (span - 20), x = h.centerX(Math.min(Math.max(y, h.greenY), h.teeY));
   const ahead = Math.max(h.greenY, y - 60);
   const a = u >= 1 ? FL.iatan2(h.pin.x - x, h.pin.y - y) : FL.iatan2(h.centerX(ahead) - x, ahead - y);
-  return { x, y: y + 30, z: 16, a, f: 170, hy: 70 };
+  return { x, y: y + 30, z: 16, a, f: 170, hy: 70, near: 16 }; // near: the flyover starts in the trees behind the tee, so skip trees right by the camera
 }
 function homeView(now) { return flyView(G.h, (now / 7000) % 1.3); }
 function lerpA(a, b, k) { const d = ((b - a) % 1024 + 1536) % 1024 - 512; return a + d * k; }
@@ -1337,7 +1365,7 @@ function frame(now) {
     else if (intro && mode === 'play') {
       intro.t += dt / 3;
       view = flyView(G.h, intro.t * 1.15);
-      if (intro.t >= 1) { intro = null; view = null; banner = { text: 'HOLE ' + (G.idx + 1), sub: 'PAR ' + G.h.par + ' · ' + G.h.len + ' YDS', t: now, ms: 1400 }; }
+      if (intro.t >= 1) { intro = null; introEnd = now; view = null; banner = { text: 'HOLE ' + (G.idx + 1), sub: 'PAR ' + G.h.par + ' · ' + G.h.len + ' YDS', t: now, ms: 1400 }; }
       hud();
     }
     else if (anim) {
@@ -1443,5 +1471,5 @@ cx.imageSmoothingEnabled = false;
 titleScreen();
 netInit();
 requestAnimationFrame(loop);
-window.__FLD = { get perf() { return { renders, autoSaver, slowAvg: +slowAvg.toFixed(2) }; }, get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; } };
+window.__FLD = { get perf() { return { renders, autoSaver, slowAvg: +slowAvg.toFixed(2) }; }, get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; }, hint: () => (mode === "play" && G ? suggestedMeter() : null) };
 }

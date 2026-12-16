@@ -3,7 +3,7 @@
 // This is what a server would run: the client's own score is never trusted.
 // Usage: node web/tools/verify-replay.js replay.json
 // replay.json is what the result screen's "Copy replay data" button gives:
-//   { "day": 2, "physics": "web-3", "holes": [ { "slot": 1, "shots": [ {c,a,p,e}, ... ] }, ... ] }
+//   { "day": 2, "physics": "web-4", "holes": [ { "slot": 1, "shots": [ {c,a,p,e}, ... ] }, ... ] }
 const fs = require('fs');
 const FL = require('../src/core.js');
 

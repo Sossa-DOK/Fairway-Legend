@@ -4,7 +4,8 @@
 // browsers and engines. Trig comes from SIN, a table built with plain arithmetic.
 // The same file can run in Node on a server to re-check a round's replay.
 
-const PHYS_VERSION = 'web-3'; // web-2: putter power in tenths of a percent. web-3: two holes a day (hole layouts changed)
+const PHYS_VERSION = 'web-4'; // web-2: putter power in tenths of a percent. web-3: two holes a day (hole layouts changed).
+// web-4: driver calibrated off the tee, wind strength per club, best candidate kept when no re-roll passes
 const LAUNCH_UTC = Date.UTC(2026, 11, 15); // hole #1 = 15 Dec 2026 (each player's local date)
 const MAX_STROKES = 10;
 
@@ -58,17 +59,18 @@ function terrainAt(h, x, y) {
 }
 
 // ---------- clubs ----------
-// loft in angle units (1024 = 360deg); v = ball speed at 100% (yd/s); bite = how much a club checks up
+// loft in angle units (1024 = 360deg); v = ball speed at 100% (yd/s); bite = how much a club checks up;
+// wind = how much the wind moves this club's ball (long, fast shots drift more than wedges)
 const CLUBS = [
-  { id: 'DR', name: 'Driver', loft: 34, v: 0, curve: 0.040, bite: 1.0, carry: 235 },
-  { id: '3W', name: '3 Wood', loft: 43, v: 0, curve: 0.036, bite: 0.95, carry: 215 },
-  { id: '3I', name: '3 Iron', loft: 57, v: 0, curve: 0.032, bite: 0.85, carry: 192 },
-  { id: '5I', name: '5 Iron', loft: 72, v: 0, curve: 0.030, bite: 0.75, carry: 172 },
-  { id: '7I', name: '7 Iron', loft: 88, v: 0, curve: 0.028, bite: 0.6, carry: 152 },
-  { id: '9I', name: '9 Iron', loft: 110, v: 0, curve: 0.026, bite: 0.45, carry: 132 },
-  { id: 'PW', name: 'Wedge', loft: 132, v: 0, curve: 0.024, bite: 0.35, carry: 110 },
-  { id: 'SW', name: 'Sand Wedge', loft: 165, v: 0, curve: 0.022, bite: 0.25, carry: 82 },
-  { id: 'PT', name: 'Putter', loft: 0, v: 10.0, curve: 0, bite: 1, carry: 0 },
+  { id: 'DR', name: 'Driver', loft: 34, v: 0, curve: 0.040, bite: 1.0, carry: 235, wind: 2.2 },
+  { id: '3W', name: '3 Wood', loft: 43, v: 0, curve: 0.036, bite: 0.95, carry: 215, wind: 1.9 },
+  { id: '3I', name: '3 Iron', loft: 57, v: 0, curve: 0.032, bite: 0.85, carry: 192, wind: 1.5 },
+  { id: '5I', name: '5 Iron', loft: 72, v: 0, curve: 0.030, bite: 0.75, carry: 172, wind: 1.25 },
+  { id: '7I', name: '7 Iron', loft: 88, v: 0, curve: 0.028, bite: 0.6, carry: 152, wind: 1.05 },
+  { id: '9I', name: '9 Iron', loft: 110, v: 0, curve: 0.026, bite: 0.45, carry: 132, wind: 0.85 },
+  { id: 'PW', name: 'Wedge', loft: 132, v: 0, curve: 0.024, bite: 0.35, carry: 110, wind: 0.7 },
+  { id: 'SW', name: 'Sand Wedge', loft: 165, v: 0, curve: 0.022, bite: 0.25, carry: 82, wind: 0.55 },
+  { id: 'PT', name: 'Putter', loft: 0, v: 10.0, curve: 0, bite: 1, carry: 0, wind: 0 },
 ];
 const PUTTER = 8;
 const DT = 1 / 60, G = 10.7, DRAG = 0.16, WIND_K = 0.075;
@@ -93,7 +95,7 @@ function simShot(h, from, lie, shot, rec) {
     vx = vh * isin(a); vy = -vh * icos(a);
   }
   const curve = club.curve * e / 100;
-  const wx = h.wind.x * h.wind.mph * WIND_K, wy = h.wind.y * h.wind.mph * WIND_K;
+  const wk = WIND_K * club.wind, wx = h.wind.x * h.wind.mph * wk, wy = h.wind.y * h.wind.mph * wk;
   const frames = rec ? [] : null;
   let firstBounce = true, carry = -1, steps = 0, out = null;
   const sx = from.x, sy = from.y;
@@ -157,10 +159,11 @@ function cupCheck(h, x0, y0, x1, y1, speed) {
 }
 
 // calibrate club speeds so each club carries its target on flat ground with no wind (deterministic)
+// The driver is measured off the tee (it loses 10% anywhere else), the other clubs off the fairway.
 function flatSim(club, p, lieT) {
   const g = new Proxy({}, { get: () => lieT });
   const h = { W: 4000, H: 4000, grid: g, wind: { x: 0, y: 0, mph: 0 }, slope: { x: 0, y: 0 }, pin: { x: -99, y: -99 } };
-  return simShot(h, { x: 2000, y: 3900 }, T.FAIR, { c: club, a: 0, p, e: 0 }, false);
+  return simShot(h, { x: 2000, y: 3900 }, club === 0 ? T.TEE : T.FAIR, { c: club, a: 0, p, e: 0 }, false);
 }
 (function () {
   for (let c = 0; c < PUTTER; c++) {
@@ -197,7 +200,7 @@ function genCandidate(n, suffix, slot) {
   const wd = weekdayOf(n), day = wd === 0 ? 7 : wd; // Mon 1 .. Sun 7
   const diff = (day - 1) / 6;
   const par = DAY_PARS[day][slot - 1];
-  const len = par === 3 ? ri(r, 125, 165 + Math.round(diff * 50)) : par === 4 ? ri(r, 320, 380 + Math.round(diff * 60)) : ri(r, 480, 540 + Math.round(diff * 40));
+  const len = par === 3 ? ri(r, 125, 165 + Math.round(diff * 50)) : par === 4 ? ri(r, 335, 385 + Math.round(diff * 60)) : ri(r, 480, 540 + Math.round(diff * 40));
   const W = 180;
   let D1 = 0, D2 = 0, b1 = rf(r, 0.42, 0.62), b2 = rf(r, 0.66, 0.8);
   if (par === 4 && r() < 0.75) D1 = (r() < 0.5 ? -1 : 1) * rf(r, 18, 55);
@@ -349,16 +352,19 @@ function getHole(n, slot) {
   slot = slot || 1;
   const key = n + '.' + slot;
   if (HOLE_CACHE[key]) return HOLE_CACHE[key];
-  let h = null, field = null;
+  let h = null, best = null, bestMiss = 1e9;
   for (let s = 0; s < 8; s++) {
-    h = genCandidate(n, s, slot);
-    field = botRounds(h, 160, hashStr(h.seedStr + ':bot'));
+    const c = genCandidate(n, s, slot);
+    const field = botRounds(c, 160, hashStr(c.seedStr + ':bot'));
     let sum = 0, holed = 0; for (const v of field) { sum += Math.min(v, MAX_STROKES); if (v <= MAX_STROKES) holed++; }
     const avg = sum / field.length;
-    h.botAvg = avg; h.reroll = s;
-    if (avg >= h.par - 0.3 && avg <= h.par + 1.4 && holed / field.length > 0.95) break;
+    c.botAvg = avg; c.reroll = s; c.field = field;
+    // how far outside the target band this candidate is (0 = inside)
+    const miss = (avg < c.par - 0.3 ? c.par - 0.3 - avg : avg > c.par + 1.4 ? avg - c.par - 1.4 : 0) + (holed / field.length > 0.95 ? 0 : 1);
+    if (miss < bestMiss) { best = c; bestMiss = miss; }
+    if (miss === 0) break;
   }
-  h.field = field;
+  h = best;
   HOLE_CACHE[key] = h;
   return h;
 }

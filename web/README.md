@@ -77,6 +77,9 @@ version, and `verify-replay.js` refuses a mismatch.
 - `web-1`: first version.
 - `web-2`: putter power stored in tenths of a percent (0–1100).
 - `web-3`: two holes a day; hole layouts changed.
+- `web-4`: the driver is calibrated off the tee (it was carrying 280 yd, not 235); wind moves long
+  clubs more than wedges; par 4s start at 335 yd; when no re-roll passes, the closest hole is kept
+  instead of the last one. Hole layouts and the bot field changed.
 
 ## Daily holes
 
