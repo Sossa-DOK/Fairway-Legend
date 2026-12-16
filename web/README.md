@@ -11,7 +11,7 @@ It is one HTML page with no dependencies.
 | `src/core.js` | Hole generator, ball physics, bot golfer and replay. Runs in the browser and in Node. |
 | `src/golfer.js` | Golfer looks: six presets, hue-shifted colour ramps, the layered portrait sprite, KEY-colour recolouring and the saved choice (`fld.golfer.v1`). Visual only. |
 | `src/ui.js` | Rendering (mode-7 style ground, sprites, golfer), swing meter, menus and screens, optional online play. |
-| `src/audio.js` | Sound effects, chiptune menu music and course ambience, all synthesised with Web Audio (no sound files). |
+| `src/audio.js` | Sound effects, chiptune music and course ambience, all made in code with Web Audio (no sound files). Short sounds are baked once into 22 kHz buffers; demo clips in `media/audio/` (`node tools/record-audio.js`). |
 | `src/shell.html` | Page markup and CSS. `/*CORE*/` and `/*UI*/` are filled in by the build. |
 | `src/account.js` | Sign-in and account screens (Settings → Account). Only shown when a server is set. |
 | `src/portal.js` | Optional CrazyGames SDK hooks (gameplay start/stop, happytime). Does nothing unless the portal flag is set. |
@@ -145,3 +145,15 @@ That build loads the CrazyGames SDK v3 and calls `gameplayStart` while a hole is
 `gameplayStop` on menus, pauses and hidden tabs, plus `happytime` on a birdie or better. Any other build,
 or the same page with the SDK missing or in its `disabled` environment, plays as normal. To try the
 hooks elsewhere, open the page with `?portal=crazygames` (add `&useLocalSdk=true` off localhost).
+
+## Sound
+
+Nothing is downloaded: `src/audio.js` builds every sound in code. Short sounds are "baked" into 22 kHz sample buffers the first time they play (a 16-bit console feel), and the common ones are baked in the background once audio starts.
+
+- **Strikes** change with the club family (woods crack, irons click, wedges are softer), with strike quality (`FL.strikeError`, so overswing and mistimed snaps sound worse: duller, off-key, with a sting), with the striking point (fat or thin) and with the lie (tee, fairway divot, rough, sand).
+- **Ball**: putter tock scaled by power, ball roll that follows the ball's speed and surface, landings per surface, bunker, trees, water and the cup rattle.
+- **Gallery**: polite claps for par, a cheer for birdie, a roar with whistles for eagle or better, "ooh" on a near-miss putt, "aww" for water, OB and double bogey. The course sounds dip while they react.
+- **Music**: pulse lead with vibrato and echo, FM slap bass and electric piano, drums; an arpeggio joins every second loop.
+- **Ambience**: gusting wind (whistles above 9 mph), three kinds of bird, a far-off gallery murmur and the odd distant applause.
+- Effects and Music sliders are in Pause as well as Settings. Sound never touches the physics.
+- The strike plays at the swing's impact frame (`anim.cue`, set in `takeShot`), with a swish just before it on full swings.
