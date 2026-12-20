@@ -27,6 +27,7 @@ jobs:
           python3 web/src/build.py
           mkdir -p _site
           cp web/index.html _site/index.html
+          cp web/editor.html _site/editor.html
           touch _site/.nojekyll
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

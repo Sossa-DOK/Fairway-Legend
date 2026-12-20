@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fairway Legend hole editor</title>
+<style>
+:root{color-scheme:dark;--bg:#0e3322;--deep:#0a2418;--ink:#f2f7ee;--soft:#b9d3c0;--acc:#ff4d3d;--gold:#ffd23f;--line:#2d6b49}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:6px 10px;background:var(--deep);border-bottom:2px solid var(--line);flex-wrap:wrap}
+header h1{font-size:16px;margin:0 8px 0 0}
+button,select,input{font:inherit;color:var(--ink);background:#1d5a3b;border:0;padding:5px 9px;min-height:32px}
+button{cursor:pointer;box-shadow:inset -2px -2px 0 #0003,inset 2px 2px 0 #fff2}
+button:hover{background:#246c47}
+button.on{background:var(--gold);color:#0a2418}
+button.go{background:var(--acc)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+input,select{background:#0a2418;border:1px solid var(--line)}
+input[type=number]{width:64px}
+.wrap{flex:1;display:flex;min-height:0}
+#view{flex:1;overflow:auto;position:relative;background:#081b12}
+#cv{display:block;image-rendering:pixelated;cursor:crosshair}
+aside{width:340px;overflow:auto;padding:8px 10px 30px;border-left:2px solid var(--line);background:#0c2b1d}
+aside h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--gold);margin:14px 0 6px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0}
+.row label{display:flex;gap:4px;align-items:center;color:var(--soft)}
+.tools{display:flex;gap:4px;flex-wrap:wrap}
+.tools button{padding:4px 8px;min-height:30px}
+.note{color:var(--soft);font-size:12.5px;margin:4px 0}
+.warn{color:#ffb4a8}
+.ok{color:#a6f08a}
+#holes button{display:block;width:100%;text-align:left;margin:2px 0}
+textarea{width:100%;height:120px;background:#0a2418;color:var(--ink);border:1px solid var(--line);font:12px ui-monospace,monospace}
+.sw{display:inline-block;width:10px;height:10px;margin-right:4px;vertical-align:middle;border:1px solid #0006}
+#status{margin-left:auto;color:var(--soft);font-size:12.5px}
+kbd{background:#0a2418;border:1px solid var(--line);padding:0 4px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hole editor</h1>
+  <div class="tools" id="tools" role="toolbar" aria-label="Tools"></div>
+  <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+  <label>Zoom <select id="zoom"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+  <button class="go" id="play">Play this hole</button>
+  <span id="status"></span>
+</header>
+<div class="wrap">
+  <div id="view"><canvas id="cv"></canvas></div>
+  <aside>
+    <h2>Hole</h2>
+    <div class="row"><label>Name <input id="f-name" maxlength="24" style="width:150px"></label><label>Par <select id="f-par"><option>3</option><option>4</option><option>5</option><option>6</option></select></label></div>
+    <div class="row"><label>Map width <input type="number" id="f-w" min="80" max="400" step="10"></label><label>height <input type="number" id="f-h" min="120" max="800" step="10"></label></div>
+    <div class="row"><label>Wind toward <input type="number" id="f-wd" min="0" max="359" step="22.5">°</label><label><input type="number" id="f-wm" min="0" max="25"> mph</label></div>
+    <div class="row"><label>Green breaks toward <input type="number" id="f-sd" min="0" max="359" step="15">°</label><label>by <input type="number" id="f-sm" min="0" max="1" step="0.05"></label></div>
+    <p class="note">Angles: 0° is up the screen (away from the tee), 90° is to the right. Wind blows toward that way.</p>
+    <div id="stats"></div>
+    <div class="row"><button id="bots">Test with 160 bots</button><span id="botres" class="note"></span></div>
+
+    <h2>Selected</h2>
+    <div id="sel"><p class="note">Click a shape, a route point, the tee or the pin.</p></div>
+
+    <h2>My holes</h2>
+    <div id="holes"></div>
+    <div class="row"><button id="new">New hole</button><button id="dup">Copy this hole</button><button id="del">Delete</button></div>
+    <div class="row"><label>Start from a course hole <select id="tpl"></select></label></div>
+    <div class="row"><button class="go" id="playall">Play all my holes</button></div>
+
+    <h2>Share or add to the game</h2>
+    <p class="note">Export gives the hole as JSON. To add it to the game for everyone, put it in a course file in <code>web/src/courses/</code>.</p>
+    <div class="row"><button id="exp">Export this hole</button><button id="expall">Export all as a course</button><button id="imp">Import</button></div>
+    <textarea id="io" spellcheck="false" placeholder="Exported JSON appears here. Paste a hole or a course here and press Import."></textarea>
+
+    <h2>How to draw</h2>
+    <p class="note"><b>Select</b>: drag points and shapes. <b>Route</b>: click to add a point to the centre line (tee to green); each point has a fairway and rough width. <b>Bunker, Green, Trees, Pond</b>: click to drop an oval. <b>Water, Lake, Rough, Fairway, Out of bounds</b>: click points, then double-click or press <kbd>Enter</kbd> to finish. <kbd>Delete</kbd> removes the selected thing. Shapes paint in order, later ones on top, and never cover the green or tee.</p>
+  </aside>
+</div>
+<script>
+// Fairway Legend Daily: deterministic core (hole generator, ball physics, bot, replay check).
+// Determinism rules for this file: only + - * / and Math.sqrt / floor / round / abs / min / max
+// on numbers. No Math.sin, cos, atan2, pow, exp, hypot or random: those can differ between
+// browsers and engines. Trig comes from SIN, a table built with plain arithmetic.
+// The same file can run in Node on a server to re-check a round's replay.
+
+const PHYS_VERSION = 'web-5'; // web-2: putter power in tenths of a percent. web-3: two holes a day (hole layouts changed).
+// web-4: driver calibrated off the tee, wind strength per club, best candidate kept when no re-roll passes
+// web-5: real penalties for a mistimed snap and for overpowering past 100%; striking point (sx, sy) for
+// draw/fade and topspin/backspin. Hole layouts and bot fields are unchanged from web-4 (bots swing the web-4 way).
+const LAUNCH_UTC = Date.UTC(2026, 11, 15); // hole #1 = 15 Dec 2026 (each player's local date)
+const MAX_STROKES = 10;
+
+// ---------- deterministic trig (1024 angle units = full turn, 0 = straight up the screen) ----------
+const PI = 3.141592653589793;
+const SIN = new Float64Array(1024);
+(function () {
+  for (let i = 0; i <= 256; i++) {
+    const x = i * (PI / 512), x2 = x * x;
+    let t = x, s = x;
+    for (let k = 1; k < 14; k++) { t = -t * x2 / ((2 * k) * (2 * k + 1)); s += t; }
+    SIN[i] = s;
+  }
+  for (let i = 257; i < 512; i++) SIN[i] = SIN[512 - i];
+  for (let i = 512; i < 1024; i++) SIN[i] = -SIN[i - 512];
+})();
+const wrapA = a => ((a % 1024) + 1024) % 1024;
+const isin = a => SIN[wrapA(a)];
+const icos = a => SIN[wrapA(a + 256)];
+// direction vector for angle a: (isin(a), -icos(a))
+function iatan2(dx, dy) { // angle unit whose direction best matches (dx,dy); deterministic
+  let best = 0, bd = -1e18;
+  for (let a = 0; a < 1024; a += 16) { const d = dx * isin(a) - dy * icos(a); if (d > bd) { bd = d; best = a; } }
+  let b2 = best;
+  for (let a = best - 16; a <= best + 16; a++) { const d = dx * isin(a) - dy * icos(a); if (d > bd) { bd = d; b2 = a; } }
+  return wrapA(b2);
+}
+
+// ---------- seeded randomness ----------
+function hashStr(s) { let h = 2166136261 >>> 0; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } return h >>> 0; }
+function rng(seed) {
+  let a = seed >>> 0;
+  return function () { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const ri = (r, lo, hi) => lo + Math.floor(r() * (hi - lo + 1));
+const rf = (r, lo, hi) => lo + r() * (hi - lo);
+
+// ---------- terrain ----------
+const T = { TREES: 0, ROUGH: 1, FAIR: 2, GREEN: 3, SAND: 4, WATER: 5, TEE: 6, FRINGE: 7, OB: 9 };
+const LIE_NAME = ['Trees', 'Rough', 'Fairway', 'Green', 'Bunker', 'Water', 'Tee', 'Fringe', '', 'Out of bounds'];
+//                 trees rough fair  green sand  water tee   fringe
+const BOUNCE_E = [0.10, 0.14, 0.26, 0.22, 0.02, 0, 0.26, 0.24];
+const BOUNCE_K = [0.30, 0.40, 0.62, 0.50, 0.08, 0, 0.62, 0.55];
+const ROLL_F = [26, 16, 8.5, 1.65, 42, 0, 8.5, 4.5]; // rolling deceleration, yd/s^2
+const LIE_POWER = [0.55, 0.86, 1, 1, 0.62, 1, 1, 1];
+
+function terrainAt(h, x, y) {
+  const cx = Math.floor(x), cy = Math.floor(y);
+  if (cx < 0 || cy < 0 || cx >= h.W || cy >= h.H) return T.OB;
+  return h.grid[cy * h.W + cx];
+}
+
+// ---------- clubs ----------
+// loft in angle units (1024 = 360deg); v = ball speed at 100% (yd/s); bite = how much a club checks up;
+// wind = how much the wind moves this club's ball (long, fast shots drift more than wedges)
+const CLUBS = [
+  { id: 'DR', name: 'Driver', loft: 34, v: 0, curve: 0.040, bite: 1.0, carry: 235, wind: 2.2 },
+  { id: '3W', name: '3 Wood', loft: 43, v: 0, curve: 0.036, bite: 0.95, carry: 215, wind: 1.9 },
+  { id: '3I', name: '3 Iron', loft: 57, v: 0, curve: 0.032, bite: 0.85, carry: 192, wind: 1.5 },
+  { id: '5I', name: '5 Iron', loft: 72, v: 0, curve: 0.030, bite: 0.75, carry: 172, wind: 1.25 },
+  { id: '7I', name: '7 Iron', loft: 88, v: 0, curve: 0.028, bite: 0.6, carry: 152, wind: 1.05 },
+  { id: '9I', name: '9 Iron', loft: 110, v: 0, curve: 0.026, bite: 0.45, carry: 132, wind: 0.85 },
+  { id: 'PW', name: 'Wedge', loft: 132, v: 0, curve: 0.024, bite: 0.35, carry: 110, wind: 0.7 },
+  { id: 'SW', name: 'Sand Wedge', loft: 165, v: 0, curve: 0.022, bite: 0.25, carry: 82, wind: 0.55 },
+  { id: 'PT', name: 'Putter', loft: 0, v: 10.0, curve: 0, bite: 1, carry: 0, wind: 0 },
+];
+const PUTTER = 8;
+const DT = 1 / 60, G = 10.7, DRAG = 0.16, WIND_K = 0.075;
+const CUP_R = 0.16, CUP_V = 2.3;
+
+// ---------- one shot ----------
+// shot = { c: club index, a: aim (0..1023), p: power % (0..110; putter 0..1100 in tenths),
+//          e: timing error at the snap (-100..100, - = early: hook left, + = late: slice right),
+//          sx: striking point across the ball (-3..3, - = draw: curves left, + = fade: curves right),
+//          sy: striking point up the ball (-3..3, - = under the ball: backspin, + = over it: topspin) }
+// sx and sy may be left out (0). The putter ignores e, sx and sy.
+const SPIN_MAX = 3, OVER_HOOK = 2.5, OVER_SPREAD = 0.12, MISS_CURVE = 2.4, MISS_LOSS = 0.12;
+const SHAPE_CURVE = 1.5, SHAPE_START = 7, SPIN_LOFT = 0.03, SPIN_COST = 0.01;
+// the error that actually reaches the ball: going past 100% pulls the ball left (hook) and multiplies any
+// timing miss, so an overpowered swing is never free. Capped at 200 (a 110% swing snapped very late).
+function strikeError(shot) {
+  const over = shot.p > 100 ? shot.p - 100 : 0;
+  const ef = shot.e * (1 + over * OVER_SPREAD) - over * OVER_HOOK;
+  return ef < -200 ? -200 : ef > 200 ? 200 : ef;
+}
+function simShot(h, from, lie, shot, rec, legacy) {
+  const club = CLUBS[shot.c];
+  const putt = shot.c === PUTTER;
+  const hs = putt ? 0 : (shot.sx || 0), vs = putt ? 0 : (shot.sy || 0); // striking point
+  let e, curve, a, loss = 1;
+  if (legacy) { // web-4 swing: only the bot field uses this, so hole layouts and fields stay as they were
+    e = shot.e; if (!putt && shot.p > 100) e = e * 1.5;
+    a = shot.a + Math.round(e * 0.04);
+    curve = club.curve * e / 100;
+  } else {
+    e = putt ? 0 : strikeError(shot);
+    // a draw starts right of the aim and curves back left; a fade the other way
+    a = shot.a + Math.round(e * 0.04 - hs * SHAPE_START * club.curve * 10);
+    curve = club.curve * (e * MISS_CURVE / 100 + hs * SHAPE_CURVE / SPIN_MAX);
+    loss = 1 - (e < 0 ? -e : e) / 100 * MISS_LOSS - (vs < 0 ? -vs : vs) * SPIN_COST; // a mishit comes off the face slower
+  }
+  let power = putt ? Math.sqrt(shot.p / 1000) : shot.p / 100 * LIE_POWER[lie];
+  if (!putt && shot.c === 7 && lie === T.SAND) power = shot.p / 100 * 0.9; // sand wedge loves bunkers
+  if (shot.c === 0 && lie !== T.TEE) power *= 0.9;
+  const V = club.v * power * loss;
+  let x = from.x, y = from.y, z = 0, vx, vy, vz;
+  let flying = !putt;
+  if (putt) { vx = V * isin(a); vy = -V * icos(a); vz = 0; }
+  else {
+    const loft = Math.round(club.loft * (1 - vs * SPIN_LOFT)); // topspin flies lower, backspin higher
+    const vh = V * icos(loft); vz = V * isin(loft);
+    vx = vh * isin(a); vy = -vh * icos(a);
+  }
+  const wk = WIND_K * club.wind, wx = h.wind.x * h.wind.mph * wk, wy = h.wind.y * h.wind.mph * wk;
+  const frames = rec ? [] : null;
+  let firstBounce = true, carry = -1, steps = 0, out = null;
+  const sx = from.x, sy = from.y;
+  while (steps < 3000) {
+    steps++;
+    const px = x, py = y;
+    if (flying) {
+      const ax = -DRAG * vx + wx + curve * (-vy);
+      const ay = -DRAG * vy + wy + curve * vx;
+      vz += (-G - DRAG * vz) * DT; vx += ax * DT; vy += ay * DT;
+      x += vx * DT; y += vy * DT; z += vz * DT;
+      const t = terrainAt(h, x, y);
+      if (t === T.OB) { out = 'ob'; break; }
+      // low ball through trees gets knocked down
+      if (t === T.TREES && z < 7 && z > 0.5) {
+        const dx = x - sx, dy = y - sy;
+        if (dx * dx + dy * dy > 225) { vx *= 0.25; vy *= 0.25; vz = vz < 0 ? vz : 0; }
+      }
+      if (z <= 0) {
+        z = 0;
+        if (carry < 0) { const dx = x - sx, dy = y - sy; carry = Math.sqrt(dx * dx + dy * dy); }
+        if (t === T.WATER) { out = 'water'; break; }
+        let k = BOUNCE_K[t];
+        if (firstBounce) {
+          k = k * club.bite + (1 - club.bite) * k * 0.35;
+          // spin acts on the first bounce: topspin skips on, backspin checks up and, on a green, can draw back
+          if (vs !== 0) {
+            const soft = t === T.GREEN || t === T.FRINGE;
+            k = k * (1 + vs * (soft ? 0.45 : 0.25));
+            if (k > 0.92) k = 0.92;
+          }
+        }
+        firstBounce = false;
+        vz = -vz * BOUNCE_E[t]; vx *= k; vy *= k;
+        if (vz < 1.6) { vz = 0; flying = false; }
+        if (cupCheck(h, px, py, x, y, Math.sqrt(vx * vx + vy * vy) * 0.6)) { x = h.pin.x; y = h.pin.y; out = 'holed'; break; }
+      }
+    } else {
+      const t = terrainAt(h, x, y);
+      if (t === T.OB) { out = 'ob'; break; }
+      if (t === T.WATER) { out = 'water'; break; }
+      const f = ROLL_F[t];
+      let gx = 0, gy = 0;
+      if (t === T.GREEN || t === T.FRINGE) { gx = h.slope.x; gy = h.slope.y; }
+      const s = Math.sqrt(vx * vx + vy * vy);
+      if (s <= f * DT) {
+        if (gx * gx + gy * gy < f * f * 0.36) { vx = 0; vy = 0; out = 'stop'; break; }
+      }
+      if (s > 0) { const ns = s > f * DT ? s - f * DT : 0; vx = vx / s * ns; vy = vy / s * ns; }
+      vx += gx * DT; vy += gy * DT;
+      x += vx * DT; y += vy * DT;
+      const t2 = terrainAt(h, x, y);
+      if (t2 === T.OB) { out = 'ob'; break; }
+      if (cupCheck(h, px, py, x, y, Math.sqrt(vx * vx + vy * vy))) { x = h.pin.x; y = h.pin.y; out = 'holed'; break; }
+    }
+    if (rec) frames.push(x, y, z);
+  }
+  if (!out) out = 'stop';
+  if (rec) frames.push(x, y, z);
+  const dx = x - sx, dy = y - sy;
+  return { x, y, out, lie: out === 'stop' ? terrainAt(h, x, y) : out === 'holed' ? T.GREEN : out === 'water' ? T.WATER : T.OB, frames, carry: carry < 0 ? Math.sqrt(dx * dx + dy * dy) : carry, dist: Math.sqrt(dx * dx + dy * dy) };
+}
+function cupCheck(h, x0, y0, x1, y1, speed) {
+  if (speed > CUP_V) return false;
+  const dx = x1 - x0, dy = y1 - y0, L = dx * dx + dy * dy;
+  let t = L > 0 ? ((h.pin.x - x0) * dx + (h.pin.y - y0) * dy) / L : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const qx = x0 + dx * t - h.pin.x, qy = y0 + dy * t - h.pin.y;
+  return qx * qx + qy * qy < CUP_R * CUP_R;
+}
+
+// calibrate club speeds so each club carries its target on flat ground with no wind (deterministic)
+// The driver is measured off the tee (it loses 10% anywhere else), the other clubs off the fairway.
+function flatSim(club, p, lieT) {
+  const g = new Proxy({}, { get: () => lieT });
+  const h = { W: 4000, H: 4000, grid: g, wind: { x: 0, y: 0, mph: 0 }, slope: { x: 0, y: 0 }, pin: { x: -99, y: -99 } };
+  return simShot(h, { x: 2000, y: 3900 }, club === 0 ? T.TEE : T.FAIR, { c: club, a: 0, p, e: 0 }, false, true);
+}
+(function () {
+  for (let c = 0; c < PUTTER; c++) {
+    let lo = 20, hi = 140;
+    for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; CLUBS[c].v = m; if (flatSim(c, 100, T.FAIR).carry < CLUBS[c].carry) lo = m; else hi = m; }
+    CLUBS[c].v = (lo + hi) / 2;
+  }
+})();
+// power tables: CARRY[c][p] (yards, flat fairway) and PUTT[p] (roll distance on a flat green)
+const CARRY = [], TOTAL = [], PUTT = [];
+(function () {
+  for (let c = 0; c < PUTTER; c++) { CARRY[c] = []; TOTAL[c] = []; for (let p = 0; p <= 110; p++) { const r = flatSim(c, p, T.FAIR); CARRY[c][p] = r.carry; TOTAL[c][p] = r.dist; } }
+  for (let p = 0; p <= 1100; p++) PUTT[p] = flatSim(PUTTER, p, T.GREEN).dist;
+})();
+function powerFor(table, d) { const n = table.length - 1; for (let p = 1; p <= n; p++) if (table[p] >= d) return p; return n; }
+
+// ---------- hole numbers by local date ----------
+function holeNumberFor(date) {
+  const d = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  return Math.round((d - LAUNCH_UTC) / 86400000) + 1;
+}
+function dateForHole(n) { const d = new Date(LAUNCH_UTC + (n - 1) * 86400000); return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); }
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function weekdayOf(n) { return new Date(LAUNCH_UTC + (n - 1) * 86400000).getUTCDay(); } // 0 = Sunday
+
+// ---------- hole generator ----------
+const sm = u => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u);
+// two holes a day: slot 1 and slot 2. Pars follow the weekly curve.
+const DAY_PARS = { 1: [3, 4], 2: [4, 3], 3: [4, 4], 4: [4, 5], 5: [5, 4], 6: [5, 4], 7: [4, 5] }; // Mon..Sun
+function genCandidate(n, suffix, slot) {
+  slot = slot || 1;
+  const seedStr = 'fl-daily-' + n + (slot === 2 ? 'b' : '') + (suffix ? '-' + suffix : '');
+  const r = rng(hashStr(seedStr));
+  const wd = weekdayOf(n), day = wd === 0 ? 7 : wd; // Mon 1 .. Sun 7
+  const diff = (day - 1) / 6;
+  const par = DAY_PARS[day][slot - 1];
+  const len = par === 3 ? ri(r, 125, 165 + Math.round(diff * 50)) : par === 4 ? ri(r, 335, 385 + Math.round(diff * 60)) : ri(r, 480, 540 + Math.round(diff * 40));
+  const W = 180;
+  let D1 = 0, D2 = 0, b1 = rf(r, 0.42, 0.62), b2 = rf(r, 0.66, 0.8);
+  if (par === 4 && r() < 0.75) D1 = (r() < 0.5 ? -1 : 1) * rf(r, 18, 55);
+  if (par === 5) { D1 = (r() < 0.5 ? -1 : 1) * rf(r, 15, 45); if (r() < 0.6) D2 = (D1 > 0 ? -1 : 1) * rf(r, 15, 40); }
+  if (par === 3) D1 = rf(r, -12, 12);
+  const Dt = D1 + D2;
+  const along = Math.sqrt(len * len - Dt * Dt);
+  const H = Math.round(along) + 75;
+  const teeY = H - 28, greenY = teeY - along, teeX = 90 - Dt / 2;
+  const centerX = y => { const t = (teeY - y) / (teeY - greenY); return teeX + D1 * sm((t - b1 + 0.22) / 0.44) * (par === 5 ? 1 : 1) + D2 * sm((t - b2 + 0.12) / 0.24); };
+  const fairHalf = par === 3 ? 0 : rf(r, 13, 19) - diff * 3;
+  const roughW = rf(r, 16, 26) - diff * 4;
+  const ph1 = ri(r, 0, 1023), ph2 = ri(r, 0, 1023);
+  const fairStart = teeY - rf(r, 35, 60);
+  const grx = rf(r, 10, 15) - diff * 1.5, gry = rf(r, 9, 13) - diff * 1.5;
+  const gx = centerX(greenY), gy = greenY;
+  const grid = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const cy = y + 0.5, cx0 = centerX(Math.min(Math.max(cy, greenY), teeY));
+    const hw = fairHalf + 2.5 * isin(Math.floor(cy * 9 + ph1)) + 1.5 * isin(Math.floor(cy * 23 + ph2));
+    const rw = hw + roughW + 4 * isin(Math.floor(cy * 5 + ph2));
+    for (let x = 0; x < W; x++) {
+      const dx = Math.abs(x + 0.5 - cx0);
+      let t = T.TREES;
+      if (cy > greenY - gry - 22 && cy < teeY + 12) {
+        const rwHere = par === 3 ? 26 + 4 * isin(Math.floor(cy * 5 + ph2)) : rw;
+        if (dx < rwHere) t = T.ROUGH;
+        if (par !== 3 && dx < hw && cy < fairStart && cy > greenY) t = T.FAIR;
+        if (par === 3 && cy > greenY && cy < greenY + gry + rf(r, 14, 16) && dx < 10) t = T.FAIR;
+      }
+      grid[y * W + x] = t;
+    }
+  }
+  const paint = (ex, ey, rx, ry, t, keep) => {
+    for (let y = Math.max(0, Math.floor(ey - ry - 1)); y < Math.min(H, Math.ceil(ey + ry + 1)); y++)
+      for (let x = Math.max(0, Math.floor(ex - rx - 1)); x < Math.min(W, Math.ceil(ex + rx + 1)); x++) {
+        const u = (x + 0.5 - ex) / rx, v = (y + 0.5 - ey) / ry;
+        if (u * u + v * v <= 1) { const i = y * W + x; if (!keep || keep.indexOf(grid[i]) < 0) grid[i] = t; }
+      }
+  };
+  // green + fringe
+  paint(gx, gy, grx + 2.2, gry + 2.2, T.FRINGE);
+  paint(gx, gy, grx, gry, T.GREEN);
+  const protect = [T.GREEN, T.FRINGE, T.TEE];
+  // water
+  const hazards = [];
+  if (r() < 0.15 + diff * 0.55) {
+    const kind = par === 3 || r() < 0.4 ? 'front' : 'side';
+    if (kind === 'front') {
+      const wy = gy + gry + rf(r, 9, 16), wrx = rf(r, 16, 26), wry = rf(r, 5, 8);
+      paint(centerX(wy) + rf(r, -6, 6), wy, wrx, wry, T.WATER, protect);
+    } else {
+      const wy = teeY - rf(r, 150, Math.min(260, along - 40)), side = r() < 0.5 ? -1 : 1;
+      const cxw = centerX(wy) + side * (fairHalf + rf(r, 6, 12));
+      paint(cxw, wy, rf(r, 9, 13), rf(r, 22, 40), T.WATER, protect);
+    }
+  }
+  // bunkers: greenside
+  const nb = ri(r, 1, 2 + Math.round(diff * 1.5));
+  for (let i = 0; i < nb; i++) {
+    const ang = ri(r, 0, 1023), bs = rf(r, 3.5, 6);
+    const bx = gx + (grx + bs + 0.5) * isin(ang), by = gy - (gry + bs + 0.5) * icos(ang);
+    paint(bx, by, bs + rf(r, 0, 2), bs * 0.75, T.SAND, protect);
+  }
+  // bunkers: fairway, around driving distance
+  if (par !== 3) {
+    const nf = ri(r, 0, 1 + Math.round(diff));
+    for (let i = 0; i < nf; i++) {
+      const by = teeY - rf(r, 215, 265), side = r() < 0.5 ? -1 : 1;
+      paint(centerX(by) + side * (fairHalf - rf(r, 0, 4)), by, rf(r, 5, 8), rf(r, 3, 5), T.SAND, protect);
+    }
+  }
+  // tee box
+  for (let y = Math.floor(teeY - 3); y <= Math.floor(teeY + 3); y++) for (let x = Math.floor(teeX - 4); x <= Math.floor(teeX + 4); x++) grid[y * W + x] = T.TEE;
+  // pin, slope, wind
+  const pa = ri(r, 0, 1023), pr = rf(r, 0.1, 0.55 + diff * 0.15);
+  const pin = { x: gx + grx * pr * isin(pa), y: gy - gry * pr * icos(pa) };
+  const sa = ri(r, 0, 1023), smag = rf(r, 0.15, 0.45 + diff * 0.35);
+  const slope = { x: smag * isin(sa), y: -smag * icos(sa), a: sa, mag: smag };
+  const wdir = ri(r, 0, 15), mph = Math.round(rf(r, 0, 3) + diff * rf(r, 6, 13));
+  const wind = { dir: wdir, mph, x: isin(wdir * 64), y: -icos(wdir * 64) };
+  return { n, slot, seedStr, par, len, W, H, grid, tee: { x: teeX, y: teeY }, pin, green: { x: gx, y: gy, rx: grx, ry: gry }, slope, wind, centerX, greenY, teeY, day, diff };
+}
+
+// ---------- hand-built holes (courses and the hole editor) ----------
+// A hole spec is plain JSON, in yards: x to the right, y down the screen, the green near the top.
+// { id, name, par, size: [W, H], base: 'trees', tee: [x, y], pin: [x, y],
+//   wind: [toward degrees (0 = up the screen, 90 = right), mph], slope: [breaks toward degrees, 0..1],
+//   route: [[x, y, fairway half-width, rough half-width], ...]  tee to green centre, y always going up the screen,
+//   greens: [[x, y, rx, ry, rotate degrees], ...]  one ellipse or several joined (kidney, L shapes),
+//   shapes: [{ t: 'sand', e: [x, y, rx, ry, rot] } | { t, p: [[x, y], ...] } | { t, l: [[x, y, half-width], ...] }, ...] }
+// shape t is one of trees rough fair green fringe sand water tee ob; wob = how ragged the edge is (yards).
+// Shapes are painted in order and never cover the green or the tee unless over: true (a green shape always can).
+// Painting uses the same plain arithmetic as the rest of this file, so a spec always gives the same grid.
+const TNAME = { trees: T.TREES, rough: T.ROUGH, fair: T.FAIR, green: T.GREEN, sand: T.SAND, water: T.WATER, tee: T.TEE, fringe: T.FRINGE, ob: T.OB };
+const WOB = { trees: 3, rough: 3.5, fair: 1.6, green: 0, fringe: 0.6, sand: 0.9, water: 1.6, tee: 0, ob: 0 };
+const degA = d => Math.round(d * 1024 / 360);
+function hash2(ix, iy, s) {
+  let k = Math.imul(ix | 0, 374761393) ^ Math.imul(iy | 0, 668265263) ^ Math.imul(s | 0, 1442695041);
+  k = Math.imul(k ^ (k >>> 13), 1274126177); k ^= k >>> 16;
+  return (k & 1023) / 511.5 - 1;
+}
+function vnoise(x, y, s) { // smooth noise, -1..1, features about 7 yards across
+  const fx = x / 7, fy = y / 7, ix = Math.floor(fx), iy = Math.floor(fy), u = sm(fx - ix), v = sm(fy - iy);
+  const a = hash2(ix, iy, s), b = hash2(ix + 1, iy, s), c = hash2(ix, iy + 1, s), d = hash2(ix + 1, iy + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+// signed distance (yards, negative inside) from a point to a shape, plus its bounding box
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+  let t = L > 0 ? ((px - ax) * dx + (py - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const qx = ax + dx * t - px, qy = ay + dy * t - py;
+  return { d: Math.sqrt(qx * qx + qy * qy), t };
+}
+function shapeSD(sh) {
+  if (sh.e) {
+    const [cx, cy, rx, ry, rot] = sh.e, a = degA(rot || 0), c = icos(a), s = isin(a), m = rx < ry ? rx : ry, R = rx > ry ? rx : ry;
+    return { box: [cx - R, cy - R, cx + R, cy + R], f: (x, y) => { const dx = x - cx, dy = y - cy, lx = (dx * c + dy * s) / rx, ly = (-dx * s + dy * c) / ry; return (Math.sqrt(lx * lx + ly * ly) - 1) * m; } };
+  }
+  if (sh.p) {
+    const P = sh.p; let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const q of P) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
+    return { box: [x0, y0, x1, y1], f: (x, y) => {
+      let inside = false, best = 1e9;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+        const [xi, yi] = P[i], [xj, yj] = P[j];
+        if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+        const d = segDist(x, y, xj, yj, xi, yi).d; if (d < best) best = d;
+      }
+      return inside ? -best : best;
+    } };
+  }
+  const Lp = sh.l; let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const q of Lp) { const w = q[2] || 0; if (q[0] - w < x0) x0 = q[0] - w; if (q[0] + w > x1) x1 = q[0] + w; if (q[1] - w < y0) y0 = q[1] - w; if (q[1] + w > y1) y1 = q[1] + w; }
+  return { box: [x0, y0, x1, y1], f: (x, y) => {
+    let best = 1e9;
+    for (let i = 1; i < Lp.length; i++) {
+      const a = Lp[i - 1], b = Lp[i];
+      if (!(a[2] > 0 && b[2] > 0)) continue; // a half-width of 0 leaves a gap (no fairway off the tee, say)
+      const r = segDist(x, y, a[0], a[1], b[0], b[1]), d = r.d - (a[2] + (b[2] - a[2]) * r.t);
+      if (d < best) best = d;
+    }
+    if (Lp.length === 1) { const dx = x - Lp[0][0], dy = y - Lp[0][1]; best = Math.sqrt(dx * dx + dy * dy) - (Lp[0][2] || 0); }
+    return best;
+  } };
+}
+function paintShape(grid, W, H, sh, t, seed, protect, grow) {
+  const S = shapeSD(sh), wob = sh.wob != null ? sh.wob : 0, g = grow || 0, pad = wob + g + 2;
+  const xa = Math.max(0, Math.floor(S.box[0] - pad)), xb = Math.min(W - 1, Math.ceil(S.box[2] + pad));
+  const ya = Math.max(0, Math.floor(S.box[1] - pad)), yb = Math.min(H - 1, Math.ceil(S.box[3] + pad));
+  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+    const px = x + 0.5, py = y + 0.5;
+    let d = S.f(px, py) - g; if (wob) d += wob * vnoise(px, py, seed);
+    if (d <= 0) { const i = y * W + x; if (!protect || protect.indexOf(grid[i]) < 0) grid[i] = t; }
+  }
+}
+function buildHole(spec, key) {
+  const W = spec.size[0], H = spec.size[1], grid = new Uint8Array(W * H);
+  grid.fill(TNAME[spec.base || 'trees']);
+  const seed = hashStr(spec.id || spec.name || 'hole');
+  const route = spec.route && spec.route.length ? spec.route : [[spec.tee[0], spec.tee[1], 0, 20], [spec.pin[0], spec.pin[1], 0, 20]];
+  // the corridor: rough, then fairway, along the route
+  paintShape(grid, W, H, { l: route.map(q => [q[0], q[1], q[3]]), wob: spec.roughWob != null ? spec.roughWob : WOB.rough }, T.ROUGH, seed + 1);
+  paintShape(grid, W, H, { l: route.map(q => [q[0], q[1], q[2]]), wob: spec.fairWob != null ? spec.fairWob : WOB.fair }, T.FAIR, seed + 2);
+  // green and fringe
+  const greens = spec.greens && spec.greens.length ? spec.greens : [[spec.pin[0], spec.pin[1], 12, 10, 0]];
+  const fr = spec.fringe != null ? spec.fringe : 2.2;
+  for (let i = 0; i < greens.length; i++) paintShape(grid, W, H, { e: greens[i], wob: WOB.fringe }, T.FRINGE, seed + 3, null, fr);
+  for (let i = 0; i < greens.length; i++) paintShape(grid, W, H, { e: greens[i] }, T.GREEN, seed + 4);
+  // features, in order
+  const shapes = spec.shapes || [];
+  for (let i = 0; i < shapes.length; i++) {
+    const sh = shapes[i], t = TNAME[sh.t]; if (t == null) continue;
+    const s2 = Object.assign({ wob: WOB[sh.t] }, sh);
+    paintShape(grid, W, H, s2, t, seed + 10 + i, sh.over || t === T.GREEN ? null : [T.GREEN, T.TEE]);
+  }
+  // tee box
+  const tx = spec.tee[0], ty = spec.tee[1];
+  for (let y = Math.floor(ty - 3); y <= Math.floor(ty + 3); y++) for (let x = Math.floor(tx - 4); x <= Math.floor(tx + 4); x++) if (x >= 0 && y >= 0 && x < W && y < H) grid[y * W + x] = T.TEE;
+  // the green's bounding ellipse (for the slope grid and cameras)
+  let gx0 = 1e9, gy0 = 1e9, gx1 = -1e9, gy1 = -1e9;
+  for (const e of greens) { const R = e[2] > e[3] ? e[2] : e[3]; if (e[0] - R < gx0) gx0 = e[0] - R; if (e[0] + R > gx1) gx1 = e[0] + R; if (e[1] - R < gy0) gy0 = e[1] - R; if (e[1] + R > gy1) gy1 = e[1] + R; }
+  const green = { x: (gx0 + gx1) / 2, y: (gy0 + gy1) / 2, rx: (gx1 - gx0) / 2, ry: (gy1 - gy0) / 2 };
+  // centre line by height, used by the bot, the aim helper and the flyover (route y must go up the screen)
+  const pts = [[tx, ty]].concat(route.slice(1).map(q => [q[0], q[1]]));
+  const centerX = y => {
+    if (y >= pts[0][1]) return pts[0][0];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if (y >= b[1]) return b[1] === a[1] ? b[0] : a[0] + (b[0] - a[0]) * (a[1] - y) / (a[1] - b[1]);
+    }
+    return pts[pts.length - 1][0];
+  };
+  let len = 0;
+  const pl = pts.concat([[spec.pin[0], spec.pin[1]]]);
+  for (let i = 1; i < pl.length; i++) { const dx = pl[i][0] - pl[i - 1][0], dy = pl[i][1] - pl[i - 1][1]; len += Math.sqrt(dx * dx + dy * dy); }
+  const wd = spec.wind || [0, 0], wdir = ((Math.round(wd[0] / 22.5) % 16) + 16) % 16, mph = Math.round(wd[1] || 0);
+  const sl = spec.slope || [0, 0.3], sa = wrapA(degA(sl[0])), smag = sl[1];
+  return {
+    n: key || ('x:' + (spec.id || 'hole')), slot: 1, spec, name: spec.name || '', par: spec.par, len: Math.round(len), W, H, grid,
+    tee: { x: tx, y: ty }, pin: { x: spec.pin[0], y: spec.pin[1] }, green,
+    slope: { x: smag * isin(sa), y: -smag * icos(sa), a: sa, mag: smag },
+    wind: { dir: wdir, mph, x: isin(wdir * 64), y: -icos(wdir * 64) },
+    centerX, greenY: pts[pts.length - 1][1], teeY: ty, day: 0, diff: 0.5,
+  };
+}
+// sanity checks for a spec: problems a player would notice (returns a list of plain-English warnings)
+function checkHole(h) {
+  const out = [], s = h.spec;
+  if (terrainAt(h, h.pin.x, h.pin.y) !== T.GREEN) out.push('The pin is not on the green.');
+  const r = s.route || [];
+  for (let i = 1; i < r.length; i++) if (r[i][1] >= r[i - 1][1]) out.push('Route point ' + (i + 1) + ' is not further up the screen than point ' + i + '.');
+  if (r.length && (Math.abs(r[0][0] - h.tee.x) > 6 || Math.abs(r[0][1] - h.tee.y) > 6)) out.push('The route should start at the tee.');
+  if (h.tee.y > h.H - 6 || h.tee.y < 6 || h.tee.x < 6 || h.tee.x > h.W - 6) out.push('The tee is too close to the edge of the map.');
+  if ([3, 4, 5, 6].indexOf(h.par) < 0) out.push('Par should be 3, 4, 5 or 6.');
+  return out;
+}
+// courses: { id, name, holes: [spec, ...] }. Course holes are named 'c:<course id>:<index from 0>'.
+const COURSES = {};
+function addCourse(c) { COURSES[c.id] = c; for (const k in HOLE_CACHE) if (k.indexOf('c:' + c.id + ':') === 0) delete HOLE_CACHE[k]; return c; }
+const courseKey = (id, i) => 'c:' + id + ':' + i;
+function courseHole(key) {
+  const m = /^c:(.+):(\d+)$/.exec(key), c = m && COURSES[m[1]], spec = c && c.holes[Number(m[2])];
+  if (!spec) throw new Error('No such course hole: ' + key);
+  return buildHole(spec, key);
+}
+
+// ---------- round state + replay ----------
+function newRound(h) { return { x: h.tee.x, y: h.tee.y, lie: T.TEE, strokes: 0, pen: 0, shots: [], ends: [], done: false, holed: false, holedDist: 0 }; }
+function applyShot(h, st, shot, rec, legacy) {
+  const res = simShot(h, { x: st.x, y: st.y }, st.lie, shot, rec, legacy);
+  const s = { c: shot.c, a: shot.a, p: shot.p, e: shot.e };
+  if (shot.sx) s.sx = shot.sx; if (shot.sy) s.sy = shot.sy; // left out when 0, so replays stay short
+  st.shots.push(s);
+  st.strokes += 1;
+  if (res.out === 'water') {
+    st.strokes += 1; st.pen += 1;
+    // drop on dry land, stepping back toward where the shot came from
+    const dx = st.x - res.x, dy = st.y - res.y, L = Math.sqrt(dx * dx + dy * dy) || 1;
+    let qx = res.x, qy = res.y;
+    for (let i = 0; i < 400; i++) { qx += dx / L; qy += dy / L; const t = terrainAt(h, qx, qy); if (t !== T.WATER && t !== T.OB) break; }
+    qx += dx / L * 2; qy += dy / L * 2;
+    st.x = qx; st.y = qy; st.lie = terrainAt(h, qx, qy); if (st.lie === T.WATER) st.lie = T.ROUGH;
+    st.ends.push('water');
+  } else if (res.out === 'ob') {
+    st.strokes += 1; st.pen += 1; st.ends.push('ob'); // stroke and distance: play again from the same spot
+  } else if (res.out === 'holed') {
+    st.x = h.pin.x; st.y = h.pin.y; st.done = true; st.holed = true; st.holedDist = res.dist; st.ends.push('holed');
+  } else {
+    st.x = res.x; st.y = res.y; st.lie = res.lie; st.ends.push(res.lie);
+  }
+  if (!st.done && st.strokes >= MAX_STROKES) st.done = true;
+  return res;
+}
+function replayRound(n, shots, slot) {
+  const h = getHole(n, slot), st = newRound(h);
+  for (const s of shots) { if (st.done) break; applyShot(h, st, s, false); }
+  return st;
+}
+
+// ---------- bot golfer (validates holes and makes the simulated field) ----------
+function botShot(h, st, r) {
+  const dx = h.pin.x - st.x, dy = h.pin.y - st.y, d = Math.sqrt(dx * dx + dy * dy);
+  const noise = () => (r() + r() + r() - 1.5) / 1.5; // -1..1, bell-ish
+  if (st.lie === T.GREEN || (st.lie === T.FRINGE && d < 12)) {
+    const p = powerFor(PUTT, d + 0.6);
+    return { c: PUTTER, a: wrapA(iatan2(dx, dy) + Math.round(noise() * 7)), p: Math.max(1, Math.min(1100, Math.round(p * (1 + noise() * 0.16)))), e: 0 };
+  }
+  const lf = LIE_POWER[st.lie];
+  let c = -1, p = 100, a;
+  for (let k = PUTTER - 1; k >= 0; k--) { if (k === 0 && st.lie !== T.TEE) continue; if (CARRY[k][100] * lf >= d - 6) { c = k; break; } }
+  if (c >= 0) { p = powerFor(CARRY[c], (d - 4) / lf); a = iatan2(dx, dy); }
+  else {
+    c = st.lie === T.TEE ? 0 : (st.lie === T.FAIR ? 1 : 3);
+    const reach = TOTAL[c][100] * lf;
+    let ty = st.y - reach; if (ty < h.greenY) ty = h.greenY;
+    for (let i = 0; i < 6; i++) { const tx = h.centerX(ty), ddx = tx - st.x, ddy = ty - st.y; if (Math.sqrt(ddx * ddx + ddy * ddy) > reach) ty += 8; }
+    a = iatan2(h.centerX(ty) - st.x, ty - st.y);
+  }
+  return { c, a: wrapA(a + Math.round(noise() * 5)), p: Math.max(5, Math.min(106, Math.round(p + noise() * 9))), e: Math.round(noise() * 55) };
+}
+function botRounds(h, count, seed) {
+  const r = rng(seed), scores = [];
+  for (let i = 0; i < count; i++) {
+    const st = newRound(h);
+    while (!st.done) applyShot(h, st, botShot(h, st, r), false, true);
+    scores.push(st.holed ? st.strokes : MAX_STROKES + 1);
+  }
+  return scores;
+}
+
+const HOLE_CACHE = {};
+function getHole(n, slot) {
+  slot = slot || 1;
+  const key = n + '.' + slot;
+  if (HOLE_CACHE[key]) return HOLE_CACHE[key];
+  if (typeof n === 'string') return (HOLE_CACHE[key] = courseHole(n)); // a hand-built course hole
+  let h = null, best = null, bestMiss = 1e9;
+  for (let s = 0; s < 8; s++) {
+    const c = genCandidate(n, s, slot);
+    const field = botRounds(c, 160, hashStr(c.seedStr + ':bot'));
+    let sum = 0, holed = 0; for (const v of field) { sum += Math.min(v, MAX_STROKES); if (v <= MAX_STROKES) holed++; }
+    const avg = sum / field.length;
+    c.botAvg = avg; c.reroll = s; c.field = field;
+    // how far outside the target band this candidate is (0 = inside)
+    const miss = (avg < c.par - 0.3 ? c.par - 0.3 - avg : avg > c.par + 1.4 ? avg - c.par - 1.4 : 0) + (holed / field.length > 0.95 ? 0 : 1);
+    if (miss < bestMiss) { best = c; bestMiss = miss; }
+    if (miss === 0) break;
+  }
+  h = best;
+  HOLE_CACHE[key] = h;
+  return h;
+}
+
+const FL = { PHYS_VERSION, T, LIE_NAME, CLUBS, PUTTER, CARRY, TOTAL, PUTT, MAX_STROKES, SPIN_MAX, strikeError, isin, icos, iatan2, wrapA, hashStr, rng, terrainAt, simShot, applyShot, newRound, replayRound, getHole, genCandidate, botRounds, holeNumberFor, dateForHole, weekdayOf, DAY_NAMES, powerFor,
+  buildHole, checkHole, addCourse, courseKey, COURSES, TNAME, shapeSD };
+
+
+// Hand-built courses. Each course is a JSON file in src/courses/ (see the hole format in core.js,
+// or make holes with editor.html). build.py puts them into the page; Node reads the folder.
+(function (FL, list) { for (const c of list) FL.addCourse(c); })(
+  typeof FL !== 'undefined' ? FL : require('./core.js'),
+  typeof window === 'undefined'
+    ? require('fs').readdirSync(__dirname + '/courses').filter(f => f.endsWith('.json')).sort().map(f => JSON.parse(require('fs').readFileSync(__dirname + '/courses/' + f, 'utf8')))
+    : [{"id":"tidewater","name":"Tidewater Links","about":"Front nine through the dunes and estuary, back nine through the bush and out along the cliffs.","holes":[{"id":"tw-01","name":"First Light","par":4,"size":[200,460],"tee":[76,435],"pin":[150,44],"wind":[45,6],"slope":[200,0.3],"route":[[76,435,0,22],[80,370,0,26],[86,320,16,28],[96,200,20,34],[128,130,16,28],[142,75,13,24],[146,48,0,22]],"greens":[[146,46,14,10,-15]],"shapes":[{"t":"sand","e":[114,196,6,5,20]},{"t":"sand","e":[78,176,5,4,-20]},{"t":"trees","e":[100,120,6,8,0],"wob":1.5},{"t":"sand","e":[129,59,6,4,30]},{"t":"sand","e":[164,60,6,4,-30]}]},{"id":"tw-02","name":"Estuary","par":5,"size":[220,560],"tee":[70,535],"pin":[164,48],"wind":[300,9],"slope":[250,0.35],"route":[[70,535,0,22],[72,480,0,26],[76,440,18,30],[90,300,18,30],[120,220,16,30],[150,130,16,28],[160,80,13,24],[162,50,0,22]],"greens":[[162,50,13,11,10]],"shapes":[{"t":"water","l":[[0,250,4],[60,240,5],[110,228,5],[160,214,4],[220,206,4]]},{"t":"sand","e":[104,290,6,4,0]},{"t":"water","e":[130,72,12,22,10]},{"t":"sand","e":[181,58,6,4,0]}]},{"id":"tw-03","name":"Lily Pad","par":3,"size":[160,230],"tee":[80,205],"pin":[84,52],"wind":[90,8],"slope":[135,0.3],"route":[[80,205,0,20],[80,120,0,24],[80,55,0,22]],"greens":[[80,55,13,10,0]],"shapes":[{"t":"water","e":[80,60,36,30,0],"wob":2},{"t":"fringe","e":[80,55,16,12.5,0]},{"t":"sand","e":[95,44,4,3,0]}]},{"id":"tw-04","name":"The Fork","par":4,"size":[210,450],"tee":[105,425],"pin":[100,46],"wind":[180,5],"slope":[60,0.4],"route":[[105,425,0,24],[106,370,0,28],[118,330,15,30],[140,230,15,30],[124,130,15,28],[108,80,13,24],[105,50,0,22]],"greens":[[105,48,15,11,0]],"shapes":[{"t":"rough","l":[[96,350,20],[70,240,22],[86,140,22]]},{"t":"fair","l":[[92,330,12],[70,240,12],[86,150,12]]},{"t":"trees","e":[105,240,15,42,0],"wob":3},{"t":"sand","e":[88,61,6,4,20]},{"t":"sand","e":[123,36,6,4,0]}]},{"id":"tw-05","name":"Temptation","par":4,"size":[200,360],"tee":[60,335],"pin":[146,38],"wind":[20,6],"slope":[90,0.45],"route":[[60,335,0,22],[62,285,0,26],[70,250,16,28],[100,150,16,28],[130,80,14,24],[142,46,0,22]],"greens":[[142,46,9,14,20]],"shapes":[{"t":"water","p":[[200,150],[166,120],[154,80],[156,52],[162,30],[176,12],[200,10]],"wob":2},{"t":"sand","e":[124,64,9,5,-30]},{"t":"sand","e":[151,25,7,4,0]},{"t":"sand","e":[102,160,6,4,0]}]},{"id":"tw-06","name":"The Gully","par":3,"size":[170,270],"tee":[85,245],"pin":[96,46],"wind":[270,10],"slope":[0,0.35],"route":[[85,245,0,20],[85,200,0,24],[86,48,0,30]],"greens":[[86,48,18,9,0]],"shapes":[{"t":"sand","l":[[20,150,6],[60,140,9],[100,146,8],[150,138,6]],"wob":2},{"t":"sand","e":[65,62,6,4,0]},{"t":"sand","e":[107,62,6,4,0]},{"t":"sand","e":[86,35,8,3,0]}]},{"id":"tw-07","name":"Serpent","par":5,"size":[240,600],"tee":[60,575],"pin":[98,44],"wind":[135,7],"slope":[300,0.35],"route":[[60,575,0,22],[62,520,0,26],[70,480,16,28],[90,380,16,28],[150,290,16,30],[175,200,15,28],[130,120,15,28],[100,75,13,24],[95,48,0,22]],"greens":[[95,46,14,10,-10]],"shapes":[{"t":"trees","e":[118,395,12,20,0]},{"t":"trees","e":[128,192,11,18,0]},{"t":"water","e":[200,140,15,30,0]},{"t":"sand","e":[106,330,6,4,30]},{"t":"sand","e":[79,58,6,4,0]},{"t":"sand","e":[111,34,6,4,0]}]},{"id":"tw-08","name":"The Cape","par":4,"size":[230,470],"tee":[170,445],"pin":[70,46],"wind":[315,8],"slope":[45,0.35],"route":[[170,445,0,22],[168,390,0,26],[160,350,17,30],[150,250,17,30],[110,160,16,28],[80,90,14,24],[72,50,0,22]],"greens":[[72,48,14,11,-20]],"shapes":[{"t":"water","p":[[0,300],[60,320],[120,280],[128,232],[96,190],[66,150],[36,128],[0,134]],"wob":2},{"t":"sand","e":[92,38,6,4,0]},{"t":"sand","e":[57,64,6,4,30]}]},{"id":"tw-09","name":"Pepperpot","par":4,"size":[190,440],"tee":[95,415],"pin":[90,44],"wind":[270,12],"slope":[180,0.4],"route":[[95,415,0,22],[95,360,0,26],[97,320,18,30],[92,200,18,30],[98,110,16,28],[96,70,14,24],[95,48,0,22]],"greens":[[95,46,15,11,0]],"shapes":[{"t":"sand","e":[84,252,3.5,3,0]},{"t":"sand","e":[108,224,3.5,3,0]},{"t":"sand","e":[91,184,3,3,0]},{"t":"sand","e":[79,150,3.5,3,0]},{"t":"sand","e":[110,140,3,3,0]},{"t":"sand","e":[96,102,3.5,3,0]},{"t":"sand","e":[83,64,4,3,0]},{"t":"sand","e":[109,66,4,3,0]}]},{"id":"tw-10","name":"The Chute","par":4,"size":[200,410],"tee":[140,385],"pin":[60,46],"wind":[0,4],"slope":[120,0.4],"route":[[140,385,0,18],[138,330,0,20],[134,300,12,20],[128,200,12,20],[96,130,12,20],[70,80,10,18],[64,50,0,18]],"greens":[[62,48,13,10,0]],"shapes":[{"t":"trees","e":[80,96,4,4,0],"wob":0},{"t":"sand","e":[45,57,5,4,0]}]},{"id":"tw-11","name":"Wasteland","par":4,"size":[200,440],"tee":[100,415],"pin":[104,46],"wind":[10,5],"slope":[240,0.35],"route":[[100,415,0,22],[100,360,0,26],[102,320,18,30],[106,175,18,30],[100,140,0,30],[98,110,14,26],[100,75,13,24],[100,50,0,22]],"greens":[[100,48,14,11,0]],"shapes":[{"t":"sand","p":[[48,152],[150,150],[156,126],[46,124]],"wob":2.5},{"t":"trees","e":[76,138,5,5,0],"wob":1},{"t":"sand","e":[84,61,5,4,30]},{"t":"sand","e":[118,36,6,4,0]}]},{"id":"tw-12","name":"Postage Stamp","par":3,"size":[150,200],"tee":[75,175],"pin":[77,49],"wind":[200,14],"slope":[270,0.4],"route":[[75,175,0,18],[75,130,0,22],[75,52,0,20]],"greens":[[75,50,8,7,0]],"shapes":[{"t":"sand","e":[62,52,4,5,0]},{"t":"sand","e":[88,52,4,5,0]},{"t":"sand","e":[75,62,6,3,0]},{"t":"sand","e":[75,39,6,3,0]}]},{"id":"tw-13","name":"Boundary","par":4,"size":[220,470],"tee":[70,445],"pin":[166,48],"wind":[90,9],"slope":[315,0.35],"route":[[70,445,0,22],[72,390,0,26],[78,350,17,28],[95,240,17,28],[140,150,16,26],[160,90,14,24],[164,52,0,22]],"greens":[[164,50,13,11,15]],"shapes":[{"t":"ob","p":[[150,470],[220,470],[220,0],[196,0],[192,120],[186,200],[168,300],[150,380]]},{"t":"sand","e":[72,252,6,4,0]},{"t":"sand","e":[147,63,5,4,0]}]},{"id":"tw-14","name":"Lagoon","par":4,"size":[200,400],"tee":[100,375],"pin":[96,46],"wind":[160,6],"slope":[30,0.4],"route":[[100,375,0,22],[100,320,0,26],[100,290,0,30],[102,170,0,30],[102,150,16,28],[100,75,14,24],[100,50,0,22]],"greens":[[100,48,14,11,-10]],"shapes":[{"t":"water","p":[[0,205],[70,214],[140,210],[200,200],[200,168],[130,172],[60,176],[0,168]],"wob":2.5},{"t":"sand","e":[116,140,6,4,0]},{"t":"sand","e":[84,60,5,4,-20]},{"t":"sand","e":[116,56,5,4,20]}]},{"id":"tw-15","name":"Coastline","par":5,"size":[250,580],"tee":[170,555],"pin":[94,46],"wind":[270,13],"slope":[270,0.4],"route":[[170,555,0,22],[168,500,0,26],[160,460,17,30],[140,350,17,30],[120,240,16,28],[110,140,16,28],[100,80,13,24],[96,50,0,22]],"greens":[[96,48,14,11,0]],"shapes":[{"t":"sand","l":[[104,580,6],[98,450,6],[86,350,6],[74,250,6],[66,160,6],[64,90,6],[70,30,6],[66,0,6]],"wob":2},{"t":"water","p":[[0,580],[98,580],[94,450],[82,350],[70,250],[62,160],[60,90],[66,30],[62,0],[0,0]],"wob":3},{"t":"sand","e":[116,60,6,4,0]},{"t":"sand","e":[124,210,6,4,0]}]},{"id":"tw-16","name":"The Inlet","par":3,"size":[180,250],"tee":[70,225],"pin":[104,50],"wind":[315,8],"slope":[210,0.4],"route":[[70,225,0,20],[72,180,0,24],[100,55,0,26]],"greens":[[100,52,14,11,-20]],"shapes":[{"t":"water","p":[[0,172],[180,150],[180,90],[100,86],[60,100],[0,110]],"wob":2.5},{"t":"sand","e":[84,67,5,4,0]},{"t":"sand","e":[118,39,5,3,0]}]},{"id":"tw-17","name":"Long Haul","par":4,"size":[210,500],"tee":[100,475],"pin":[107,42],"wind":[180,11],"slope":[90,0.4],"route":[[100,475,0,22],[100,420,0,26],[102,380,17,30],[110,260,17,30],[100,160,16,28],[96,80,14,24],[96,50,0,22]],"greens":[[88,50,10,9,0],[106,44,10,8,0]],"shapes":[{"t":"sand","e":[87,252,6,4,20]},{"t":"sand","e":[127,216,6,4,-20]},{"t":"sand","e":[83,170,5,4,0]},{"t":"sand","e":[116,120,5,4,0]},{"t":"sand","e":[99,62,4,3,0]},{"t":"rough","l":[[70,195,4],[130,190,4]],"wob":1.5},{"t":"trees","e":[96,140,4.5,5,0],"wob":1}]},{"id":"tw-18","name":"Homeward","par":5,"size":[240,560],"tee":[180,535],"pin":[100,50],"wind":[225,7],"slope":[250,0.35],"route":[[180,535,0,22],[178,480,0,26],[172,440,17,30],[160,320,17,30],[130,230,16,28],[104,170,15,26],[98,130,0,24],[96,52,0,20]],"greens":[[96,52,13,10,0]],"shapes":[{"t":"water","p":[[0,200],[50,190],[92,150],[112,112],[108,78],[84,72],[74,46],[74,20],[0,20]],"wob":2},{"t":"sand","e":[110,38,6,3,0]},{"t":"sand","e":[120,56,4,4,0]},{"t":"sand","e":[150,300,6,4,0]}]}]}]
+);
+
+
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const T = FL.T;
+const PAL = { 0: [36, 80, 44], 1: [63, 123, 48], 2: [98, 173, 65], 3: [134, 211, 94], 4: [236, 217, 160], 5: [59, 127, 214], 6: [108, 184, 74], 7: [111, 189, 75], 9: [154, 143, 116] };
+const KEY = 'fl.myholes.v1';
+const TOOLS = [
+  ['select', 'Select'], ['route', 'Route'], ['sand', 'Bunker', 'e'], ['green', 'Green', 'e'], ['treesE', 'Tree clump', 'e'], ['pond', 'Pond', 'e'],
+  ['water', 'Water', 'p'], ['rough', 'Rough', 'p'], ['fair', 'Fairway', 'p'], ['trees', 'Trees', 'p'], ['ob', 'Out of bounds', 'p'], ['tee', 'Tee'], ['pin', 'Pin'],
+];
+const DEF_E = { sand: [6, 4], green: [12, 9], treesE: [6, 7], pond: [14, 10] };
+const TYPE_OF = { sand: 'sand', green: 'green', treesE: 'trees', pond: 'water', water: 'water', rough: 'rough', fair: 'fair', trees: 'trees', ob: 'ob' };
+const uid = () => 'my-' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+function newSpec(par) {
+  par = par || 4;
+  const H = par === 3 ? 240 : par === 4 ? 440 : 560, L = H - 70;
+  return { id: uid(), name: 'New hole', par, size: [200, H], tee: [100, H - 25], pin: [100, 46], wind: [0, 5], slope: [180, 0.3],
+    route: par === 3 ? [[100, H - 25, 0, 20], [100, H - 70, 0, 24], [100, 48, 0, 22]]
+      : [[100, H - 25, 0, 22], [100, H - 80, 0, 26], [100, H - 120, 17, 30], [100, H - 120 - Math.round(L * 0.45), 17, 30], [100, 75, 14, 24], [100, 48, 0, 22]],
+    greens: [[100, 48, 14, 10, 0]], shapes: [{ t: 'sand', e: [84, 62, 6, 4, 20] }, { t: 'sand', e: [117, 40, 6, 4, 0] }] };
+}
+let store;
+try { store = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+if (!store || !Array.isArray(store.holes) || !store.holes.length) store = { name: 'My holes', holes: [newSpec(4)], cur: 0 };
+let cur = Math.min(store.cur || 0, store.holes.length - 1);
+let spec = store.holes[cur];
+let tool = 'select', sel = null, drawing = null, drag = null, zoom = 2, hole = null, undo = [];
+const persist = () => { store.cur = cur; try { localStorage.setItem(KEY, JSON.stringify(store)); $('status').textContent = 'Saved in this browser'; } catch (e) { $('status').textContent = 'Could not save: ' + e.message; } };
+const snap = () => { undo.push(JSON.stringify(spec)); if (undo.length > 80) undo.shift(); };
+const r1 = v => Math.round(v * 10) / 10;
+
+// ---------- drawing ----------
+const cv = $('cv'), cx = cv.getContext('2d');
+let base = null;
+function rebuild() {
+  spec.shapes = spec.shapes || []; spec.greens = spec.greens || [];
+  hole = FL.buildHole(spec, 'x:edit');
+  const W = hole.W, H = hole.H, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'), img = g.createImageData(W, H), d = img.data;
+  for (let i = 0; i < W * H; i++) { const col = PAL[hole.grid[i]] || [255, 0, 255]; d[i * 4] = col[0]; d[i * 4 + 1] = col[1]; d[i * 4 + 2] = col[2]; d[i * 4 + 3] = 255; }
+  g.putImageData(img, 0, 0); base = c;
+  draw(); stats(); persist();
+}
+function draw() {
+  const W = hole.W, H = hole.H; cv.width = W * zoom; cv.height = H * zoom;
+  cx.imageSmoothingEnabled = false; cx.drawImage(base, 0, 0, W * zoom, H * zoom);
+  const P = (x, y) => [x * zoom, y * zoom];
+  cx.lineWidth = 1;
+  // route
+  cx.strokeStyle = '#ffffffb0'; cx.setLineDash([4, 3]); cx.beginPath();
+  spec.route.forEach((q, i) => { const [a, b] = P(q[0], q[1]); i ? cx.lineTo(a, b) : cx.moveTo(a, b); }); cx.stroke(); cx.setLineDash([]);
+  spec.route.forEach((q, i) => dot(q[0], q[1], sel && sel.k === 'route' && sel.i === i ? '#ffd23f' : '#ffffff', 3));
+  // shapes
+  const out = (sh, on) => {
+    cx.strokeStyle = on ? '#ffd23f' : '#00000060'; cx.lineWidth = on ? 2 : 1;
+    if (sh.e) { const [x, y, rx, ry, rot] = sh.e; cx.beginPath(); cx.ellipse(x * zoom, y * zoom, rx * zoom, ry * zoom, (rot || 0) * Math.PI / 180, 0, Math.PI * 2); cx.stroke(); if (on) dot(x, y, '#ffd23f', 3); }
+    else { const pts = sh.p || sh.l; cx.beginPath(); pts.forEach((q, i) => { const [a, b] = P(q[0], q[1]); i ? cx.lineTo(a, b) : cx.moveTo(a, b); }); if (sh.p) cx.closePath(); cx.stroke(); if (on) pts.forEach(q => dot(q[0], q[1], '#ffd23f', 2.5)); }
+  };
+  spec.shapes.forEach((sh, i) => out(sh, sel && sel.k === 'shape' && sel.i === i));
+  spec.greens.forEach((e, i) => out({ e }, sel && sel.k === 'green' && sel.i === i));
+  if (drawing) { cx.strokeStyle = '#ffd23f'; cx.lineWidth = 2; cx.beginPath(); drawing.pts.forEach((q, i) => { const [a, b] = P(q[0], q[1]); i ? cx.lineTo(a, b) : cx.moveTo(a, b); }); cx.stroke(); drawing.pts.forEach(q => dot(q[0], q[1], '#ffd23f', 2.5)); }
+  // tee and pin
+  dot(spec.tee[0], spec.tee[1], sel && sel.k === 'tee' ? '#ffd23f' : '#ffffff', 4);
+  const [px, py] = P(spec.pin[0], spec.pin[1]);
+  cx.fillStyle = '#fff'; cx.fillRect(px - 1, py - 22, 2, 22); cx.fillStyle = sel && sel.k === 'pin' ? '#ffd23f' : '#ff4d3d'; cx.fillRect(px + 1, py - 22, 11, 7);
+  cx.fillStyle = '#000'; cx.beginPath(); cx.arc(px, py, 2.5, 0, 7); cx.fill();
+  // yardage rings from the tee every 50 yards
+  cx.strokeStyle = '#ffffff22'; for (let r = 100; r < 700; r += 50) { cx.beginPath(); cx.arc(spec.tee[0] * zoom, spec.tee[1] * zoom, r * zoom, Math.PI, 2 * Math.PI); cx.stroke(); }
+  cx.fillStyle = '#ffffff66'; cx.font = '11px system-ui'; for (let r = 100; r < 700; r += 50) if (spec.tee[1] - r > 0) cx.fillText(r + '', spec.tee[0] * zoom + 3, (spec.tee[1] - r) * zoom - 2);
+}
+function dot(x, y, col, r) { cx.fillStyle = '#000'; cx.beginPath(); cx.arc(x * zoom, y * zoom, r + 1.5, 0, 7); cx.fill(); cx.fillStyle = col; cx.beginPath(); cx.arc(x * zoom, y * zoom, r, 0, 7); cx.fill(); }
+
+// ---------- side panel ----------
+function stats() {
+  const w = FL.checkHole(hole);
+  $('stats').innerHTML = `<p class="note"><b>${hole.len} yards</b> along the route, par ${hole.par}. ${parHint(hole)}</p>` + (w.length ? w.map(t => `<p class="note warn">⚠ ${t}</p>`).join('') : '<p class="note ok">No problems found.</p>');
+  $('botres').textContent = '';
+}
+const parHint = h => { const L = h.len; const p = L < 250 ? 3 : L < 470 ? 4 : L < 620 ? 5 : 6; return p === h.par ? '' : `At this length a par ${p} is usual.`; };
+function testBots() {
+  const f = FL.botRounds(hole, 160, FL.hashStr(spec.id + ':bot'));
+  let sum = 0, holed = 0; for (const v of f) { sum += Math.min(v, FL.MAX_STROKES); if (v <= FL.MAX_STROKES) holed++; }
+  const avg = sum / f.length, p = hole.par;
+  const v = avg < p - 0.3 ? 'too easy for the bots' : avg > p + 1.4 ? 'too hard for the bots' : 'about right';
+  $('botres').innerHTML = `Bots average <b>${avg.toFixed(2)}</b> (${Math.round(100 * holed / f.length)}% holed): <span class="${v === 'about right' ? 'ok' : 'warn'}">${v}</span>. Daily holes aim for ${p - 0.3} to ${p + 1.4}.`;
+}
+function fillHole() {
+  $('f-name').value = spec.name || ''; $('f-par').value = spec.par; $('f-w').value = spec.size[0]; $('f-h').value = spec.size[1];
+  $('f-wd').value = spec.wind[0]; $('f-wm').value = spec.wind[1]; $('f-sd').value = spec.slope[0]; $('f-sm').value = spec.slope[1];
+  $('holes').innerHTML = store.holes.map((h, i) => `<button data-h="${i}" class="${i === cur ? 'on' : ''}">${i + 1}. ${esc(h.name || 'Hole')} · par ${h.par}</button>`).join('');
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const TYPES = ['sand', 'water', 'trees', 'rough', 'fair', 'fringe', 'ob', 'green'];
+const TLABEL = { sand: 'Bunker', water: 'Water', trees: 'Trees', rough: 'Rough', fair: 'Fairway', fringe: 'Fringe', ob: 'Out of bounds', green: 'Green' };
+function fillSel() {
+  const el = $('sel');
+  if (!sel) { el.innerHTML = '<p class="note">Click a shape, a route point, the tee or the pin.</p>'; return; }
+  const num = (k, v, step, lab) => `<label>${lab} <input type="number" data-k="${k}" value="${r1(v)}" step="${step || 1}"></label>`;
+  if (sel.k === 'tee' || sel.k === 'pin') { el.innerHTML = `<p class="note">${sel.k === 'tee' ? 'Tee' : 'Pin'}: drag it, or type a spot.</p><div class="row">${num('x', spec[sel.k][0], 1, 'x')}${num('y', spec[sel.k][1], 1, 'y')}</div>`; }
+  else if (sel.k === 'route') {
+    const q = spec.route[sel.i];
+    el.innerHTML = `<p class="note">Route point ${sel.i + 1} of ${spec.route.length}. A fairway width of 0 leaves no fairway there (off the tee, or before a carry).</p>
+      <div class="row">${num('fw', q[2], 1, 'Fairway half-width')}</div><div class="row">${num('rw', q[3], 1, 'Rough half-width')}</div>
+      <div class="row"><button data-a="rins">Add a point after this</button><button data-a="rdel">Delete point</button></div>`;
+  } else if (sel.k === 'green') {
+    const e = spec.greens[sel.i];
+    el.innerHTML = `<p class="note">Green part ${sel.i + 1} of ${spec.greens.length}. Add more parts for kidney or L-shaped greens.</p>
+      <div class="row">${num('rx', e[2], 0.5, 'Width')}${num('ry', e[3], 0.5, 'Depth')}${num('rot', e[4] || 0, 5, 'Turn')}</div>
+      <div class="row"><button data-a="del">Delete part</button></div>`;
+  } else {
+    const sh = spec.shapes[sel.i];
+    el.innerHTML = `<div class="row"><label>Type <select data-k="t">${TYPES.filter(t => t !== 'green').map(t => `<option value="${t}"${t === sh.t ? ' selected' : ''}>${TLABEL[t]}</option>`).join('')}</select></label>
+      ${num('wob', sh.wob != null ? sh.wob : '', 0.5, 'Ragged edge')}</div>
+      ${sh.e ? `<div class="row">${num('rx', sh.e[2], 0.5, 'Width')}${num('ry', sh.e[3], 0.5, 'Depth')}${num('rot', sh.e[4] || 0, 5, 'Turn')}</div>` : `<p class="note">${(sh.p || sh.l).length} points. Drag the outline to move it, the dots to reshape it.</p>`}
+      ${sh.l ? `<div class="row">${num('lw', sh.l[0][2], 0.5, 'Half-width')}</div>` : ''}
+      <div class="row"><label><input type="checkbox" data-k="over"${sh.over ? ' checked' : ''}> May cover the green and tee</label></div>
+      <div class="row"><button data-a="up">Paint later</button><button data-a="down">Paint earlier</button><button data-a="del">Delete</button></div>`;
+  }
+}
+$('sel').addEventListener('change', ev => {
+  const k = ev.target.dataset.k; if (!k || !sel) return; snap();
+  const v = ev.target.type === 'checkbox' ? ev.target.checked : ev.target.tagName === 'SELECT' ? ev.target.value : ev.target.value === '' ? null : Number(ev.target.value);
+  if (sel.k === 'tee' || sel.k === 'pin') { spec[sel.k][k === 'x' ? 0 : 1] = v; if (sel.k === 'tee' && k) { spec.route[0][0] = spec.tee[0]; spec.route[0][1] = spec.tee[1]; } }
+  else if (sel.k === 'route') spec.route[sel.i][k === 'fw' ? 2 : 3] = Math.max(0, v || 0);
+  else {
+    const sh = sel.k === 'green' ? { e: spec.greens[sel.i] } : spec.shapes[sel.i];
+    if (k === 't') sh.t = v; else if (k === 'wob') { if (v == null) delete sh.wob; else sh.wob = Math.max(0, v); }
+    else if (k === 'over') { if (v) sh.over = true; else delete sh.over; }
+    else if (k === 'lw') sh.l.forEach(q => { q[2] = Math.max(0.5, v); });
+    else if (sh.e) sh.e[k === 'rx' ? 2 : k === 'ry' ? 3 : 4] = k === 'rot' ? v : Math.max(1, v);
+  }
+  rebuild(); fillSel();
+});
+$('sel').addEventListener('click', ev => {
+  const a = ev.target.dataset.a; if (!a || !sel) return; snap();
+  if (a === 'rins') { const q = spec.route[sel.i], n = spec.route[sel.i + 1] || spec.pin; spec.route.splice(sel.i + 1, 0, [r1((q[0] + n[0]) / 2), r1((q[1] + n[1]) / 2), q[2] || 15, q[3] || 26]); sel.i++; }
+  else if (a === 'rdel') { if (sel.i === 0 || spec.route.length <= 2) return; spec.route.splice(sel.i, 1); sel = null; }
+  else if (a === 'del') { if (sel.k === 'green') { if (spec.greens.length > 1) spec.greens.splice(sel.i, 1); } else spec.shapes.splice(sel.i, 1); sel = null; }
+  else if (a === 'up' && sel.i < spec.shapes.length - 1) { const s2 = spec.shapes; [s2[sel.i], s2[sel.i + 1]] = [s2[sel.i + 1], s2[sel.i]]; sel.i++; }
+  else if (a === 'down' && sel.i > 0) { const s2 = spec.shapes; [s2[sel.i], s2[sel.i - 1]] = [s2[sel.i - 1], s2[sel.i]]; sel.i--; }
+  rebuild(); fillSel();
+});
+for (const [id, fn] of [['f-name', v => { spec.name = v; }], ['f-par', v => { spec.par = Number(v); }], ['f-w', v => { spec.size[0] = clampN(v, 80, 400); }], ['f-h', v => { spec.size[1] = clampN(v, 120, 800); }],
+  ['f-wd', v => { spec.wind[0] = Number(v) || 0; }], ['f-wm', v => { spec.wind[1] = clampN(v, 0, 25); }], ['f-sd', v => { spec.slope[0] = Number(v) || 0; }], ['f-sm', v => { spec.slope[1] = Math.max(0, Math.min(1, Number(v) || 0)); }]])
+  $(id).addEventListener('change', ev => { snap(); fn(ev.target.value); rebuild(); fillHole(); });
+const clampN = (v, a, b) => Math.max(a, Math.min(b, Math.round(Number(v) || a)));
+
+// ---------- tools and mouse ----------
+$('tools').innerHTML = TOOLS.map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('');
+function setTool(t) { tool = t; drawing = null; for (const b of $('tools').children) b.classList.toggle('on', b.dataset.t === t); $('status').textContent = toolTip(t); if (hole) draw(); }
+const toolTip = t => { const d = TOOLS.find(x => x[0] === t); return d && d[2] === 'p' ? 'Click points, then double-click or press Enter to finish' : d && d[2] === 'e' ? 'Click to drop it' : t === 'route' ? 'Click to add a route point (it goes in the right place by height)' : t === 'tee' || t === 'pin' ? 'Click to place' : 'Drag points and shapes'; };
+$('tools').addEventListener('click', ev => { const t = ev.target.dataset.t; if (t) setTool(t); });
+const at = ev => { const r = cv.getBoundingClientRect(); return [r1((ev.clientX - r.left) / zoom), r1((ev.clientY - r.top) / zoom)]; };
+function hit(x, y) {
+  const near = (a, b, r) => (a[0] - x) * (a[0] - x) + (a[1] - y) * (a[1] - y) <= (r / zoom + 1.5) * (r / zoom + 1.5);
+  if (near(spec.pin, 0, 7)) return { k: 'pin' };
+  if (near(spec.tee, 0, 7)) return { k: 'tee' };
+  for (let i = spec.route.length - 1; i >= 0; i--) if (near(spec.route[i], 0, 6)) return { k: 'route', i };
+  if (sel && sel.k === 'shape') { const sh = spec.shapes[sel.i], pts = sh && (sh.p || sh.l); if (pts) for (let j = 0; j < pts.length; j++) if (near(pts[j], 0, 6)) return { k: 'shape', i: sel.i, v: j }; }
+  for (let i = spec.shapes.length - 1; i >= 0; i--) { const S = FL.shapeSD(spec.shapes[i]); if (S.f(x, y) <= 0.5) return { k: 'shape', i }; }
+  for (let i = spec.greens.length - 1; i >= 0; i--) if (FL.shapeSD({ e: spec.greens[i] }).f(x, y) <= 0.5) return { k: 'green', i };
+  return null;
+}
+function moveSel(dx, dy, v) {
+  const mv = q => { q[0] = r1(q[0] + dx); q[1] = r1(q[1] + dy); };
+  if (sel.k === 'pin' || sel.k === 'tee') { mv(spec[sel.k]); if (sel.k === 'tee') { spec.route[0][0] = spec.tee[0]; spec.route[0][1] = spec.tee[1]; } }
+  else if (sel.k === 'route') { mv(spec.route[sel.i]); if (sel.i === 0) { spec.tee[0] = spec.route[0][0]; spec.tee[1] = spec.route[0][1]; } }
+  else if (sel.k === 'green') mv(spec.greens[sel.i]);
+  else { const sh = spec.shapes[sel.i]; if (sh.e) mv(sh.e); else { const pts = sh.p || sh.l; if (v != null) mv(pts[v]); else pts.forEach(mv); } }
+}
+cv.addEventListener('pointerdown', ev => {
+  const [x, y] = at(ev); cv.setPointerCapture(ev.pointerId);
+  const def = TOOLS.find(t => t[0] === tool);
+  if (tool === 'select') { sel = hit(x, y); if (sel) { snap(); drag = { x, y, v: sel.v, moved: false }; } fillSel(); draw(); return; }
+  snap();
+  if (tool === 'tee' || tool === 'pin') { spec[tool] = [x, y]; if (tool === 'tee') { spec.route[0][0] = x; spec.route[0][1] = y; } sel = { k: tool }; }
+  else if (tool === 'route') {
+    let i = 1; while (i < spec.route.length && spec.route[i][1] > y) i++;
+    const prev = spec.route[i - 1]; spec.route.splice(i, 0, [x, y, prev[2] || 15, prev[3] || 26]); sel = { k: 'route', i };
+  } else if (def[2] === 'e') {
+    const [rx, ry] = DEF_E[tool];
+    if (tool === 'green') { spec.greens.push([x, y, rx, ry, 0]); sel = { k: 'green', i: spec.greens.length - 1 }; }
+    else { spec.shapes.push({ t: TYPE_OF[tool], e: [x, y, rx, ry, 0] }); sel = { k: 'shape', i: spec.shapes.length - 1 }; }
+  } else if (def[2] === 'p') { undo.pop(); if (!drawing) drawing = { t: TYPE_OF[tool], pts: [] }; drawing.pts.push([x, y]); draw(); return; }
+  rebuild(); fillSel();
+});
+cv.addEventListener('pointermove', ev => {
+  const [x, y] = at(ev);
+  $('status').textContent = `x ${Math.round(x)}, y ${Math.round(y)} · ${Math.round(Math.sqrt((x - spec.tee[0]) ** 2 + (y - spec.tee[1]) ** 2))} yd from the tee · ${Math.round(Math.sqrt((x - spec.pin[0]) ** 2 + (y - spec.pin[1]) ** 2))} yd to the pin`;
+  if (!drag || !sel) return;
+  const dx = x - drag.x, dy = y - drag.y; if (!dx && !dy) return;
+  moveSel(dx, dy, drag.v); drag.x = x; drag.y = y; drag.moved = true;
+  rebuildSoon();
+});
+cv.addEventListener('pointerup', () => { if (drag) { if (!drag.moved) undo.pop(); drag = null; rebuild(); fillSel(); } });
+cv.addEventListener('dblclick', () => finishPoly());
+let soon = 0; function rebuildSoon() { if (soon) return; soon = requestAnimationFrame(() => { soon = 0; rebuild(); }); }
+function finishPoly() {
+  if (!drawing) return;
+  const pts = drawing.pts.filter((q, i, a) => !i || q[0] !== a[i - 1][0] || q[1] !== a[i - 1][1]);
+  if (pts.length >= 3) { snap(); spec.shapes.push({ t: drawing.t, p: pts }); sel = { k: 'shape', i: spec.shapes.length - 1 }; }
+  drawing = null; rebuild(); fillSel();
+}
+addEventListener('keydown', ev => {
+  if (ev.target.closest('input,select,textarea')) return;
+  if (ev.key === 'Enter') finishPoly();
+  else if (ev.key === 'Escape') { drawing = null; sel = null; fillSel(); draw(); }
+  else if ((ev.key === 'Delete' || ev.key === 'Backspace') && sel) { ev.preventDefault(); const b = document.querySelector(sel.k === 'route' ? '[data-a=rdel]' : '[data-a=del]'); if (b) b.click(); }
+  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') { ev.preventDefault(); $('undo').click(); }
+});
+$('undo').addEventListener('click', () => { const s = undo.pop(); if (!s) return; spec = store.holes[cur] = JSON.parse(s); sel = null; drawing = null; rebuild(); fillHole(); fillSel(); });
+$('zoom').addEventListener('change', ev => { zoom = Number(ev.target.value); draw(); });
+$('bots').addEventListener('click', () => { $('botres').textContent = 'Playing…'; setTimeout(testBots, 30); });
+
+// ---------- holes, templates, play, import and export ----------
+function pick(i) { cur = Math.max(0, Math.min(store.holes.length - 1, i)); spec = store.holes[cur]; sel = null; drawing = null; undo = []; rebuild(); fillHole(); fillSel(); $('view').scrollTop = 0; }
+$('holes').addEventListener('click', ev => { const b = ev.target.closest('[data-h]'); if (b) pick(Number(b.dataset.h)); });
+$('new').addEventListener('click', () => { store.holes.push(newSpec(Number($('f-par').value) || 4)); pick(store.holes.length - 1); });
+$('dup').addEventListener('click', () => { const c = JSON.parse(JSON.stringify(spec)); c.id = uid(); c.name = (c.name || 'Hole') + ' copy'; store.holes.splice(cur + 1, 0, c); pick(cur + 1); });
+$('del').addEventListener('click', () => { if (!confirmDel()) return; store.holes.splice(cur, 1); if (!store.holes.length) store.holes.push(newSpec(4)); pick(Math.min(cur, store.holes.length - 1)); });
+let delArmed = 0; function confirmDel() { if (Date.now() - delArmed < 3000) { delArmed = 0; return true; } delArmed = Date.now(); $('del').textContent = 'Press again to delete'; setTimeout(() => { $('del').textContent = 'Delete'; }, 3000); return false; }
+$('tpl').innerHTML = '<option value="">Choose…</option>' + Object.values(FL.COURSES).filter(c => c.id !== 'my').map(c => c.holes.map((h, i) => `<option value="${esc(c.id)}:${i}">${esc(c.name)} ${i + 1}: ${esc(h.name || '')} (par ${h.par})</option>`).join('')).join('');
+$('tpl').addEventListener('change', ev => {
+  const v = ev.target.value; if (!v) return; const [cid, i] = v.split(':');
+  const c = JSON.parse(JSON.stringify(FL.COURSES[cid].holes[Number(i)])); c.id = uid(); c.name = c.name + ' (my version)';
+  store.holes.push(c); pick(store.holes.length - 1); ev.target.value = '';
+});
+const playUrl = q => 'index.html?play=my' + q;
+$('play').addEventListener('click', () => { persist(); window.open(playUrl('&hole=' + (cur + 1)), 'fl-play'); });
+$('playall').addEventListener('click', () => { persist(); window.open(playUrl(''), 'fl-play'); });
+$('exp').addEventListener('click', () => { $('io').value = JSON.stringify(spec); $('io').select(); copy(); });
+$('expall').addEventListener('click', () => { $('io').value = JSON.stringify({ id: 'mine', name: store.name || 'My holes', about: '', holes: store.holes }, null, 1); $('io').select(); copy(); });
+function copy() { try { navigator.clipboard.writeText($('io').value).then(() => { $('status').textContent = 'Copied'; }, () => {}); } catch (e) {} }
+$('imp').addEventListener('click', () => {
+  let j; try { j = JSON.parse($('io').value); } catch (e) { $('status').textContent = 'That is not valid JSON: ' + e.message; return; }
+  const list = Array.isArray(j.holes) ? j.holes : [j];
+  const okHole = h => h && Array.isArray(h.size) && Array.isArray(h.tee) && Array.isArray(h.pin) && h.par;
+  const good = list.filter(okHole); if (!good.length) { $('status').textContent = 'No holes found in that JSON.'; return; }
+  for (const h of good) { h.id = h.id || uid(); h.route = h.route || []; if (h.route.length < 2) h.route = [[h.tee[0], h.tee[1], 0, 22], [h.pin[0], h.pin[1], 0, 22]]; h.wind = h.wind || [0, 0]; h.slope = h.slope || [0, 0.3]; store.holes.push(h); }
+  pick(store.holes.length - 1); $('status').textContent = 'Imported ' + good.length + ' hole' + (good.length > 1 ? 's' : '');
+});
+
+rebuild(); setTool('select'); fillHole(); fillSel();
+window.__ED = { get spec() { return spec; }, get hole() { return hole; }, setTool, pick, testBots };
+}
+</script>
+</body>
+</html>

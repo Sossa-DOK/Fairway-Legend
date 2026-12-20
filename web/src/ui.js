@@ -28,7 +28,7 @@ function applyA11y() {
 }
 applyA11y();
 // timing assist: a slower meter and a wider snap window, in practice rounds only (never ranked or Back 18)
-const assistOn = () => !!(S.assist && G && G.kind === 'practice' && !G.ranked);
+const assistOn = () => !!(S.assist && G && (G.kind === 'practice' || G.kind === 'course') && !G.ranked);
 const applyAudio = () => AU.setVolumes(S.muted ? { sfx: 0, music: 0, amb: 0 } : { sfx: S.sfx, music: S.music, amb: S.amb });
 applyAudio();
 const buzz = ms => { if (S.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) {} };
@@ -172,7 +172,7 @@ let toastTimer = 0;
 const PAL = {
   [T.TREES]: ['#24502c', '#1f4826'], [T.ROUGH]: ['#3f7b30', '#3a722c'], [T.FAIR]: ['#62ad41', '#58a23a'],
   [T.GREEN]: ['#86d35e', '#7fcb58'], [T.SAND]: ['#ecd9a0', '#dfc98a'], [T.WATER]: ['#3b7fd6', '#3575c9'],
-  [T.TEE]: ['#6cb84a', '#66b045'], [T.FRINGE]: ['#6fbd4b', '#69b546'],
+  [T.TEE]: ['#6cb84a', '#66b045'], [T.FRINGE]: ['#6fbd4b', '#69b546'], [T.OB]: ['#9a8f74', '#8f8468'],
 };
 const hex = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const PALRGB = {}; for (const k in PAL) PALRGB[k] = PAL[k].map(hex);
@@ -280,7 +280,8 @@ function hud() {
   const ht = holeTitle(), cut = ht.lastIndexOf(' · ');
   $('h-hole').innerHTML = cut > 0 ? `<span class="hd">${esc(ht.slice(0, cut))} · </span>${esc(ht.slice(cut + 3))}` : esc(ht);
   $('h-stroke').textContent = st.done ? 'Done' : 'Shot ' + (st.strokes + 1);
-  $('h-mode').textContent = G.ranked ? 'Ranked' : assistOn() ? 'Practice · Assist' : 'Practice';
+  const md = G.kind === 'course' ? 'Course' : G.kind === 'back18' ? 'Back 18' : 'Practice';
+  $('h-mode').textContent = G.ranked ? 'Ranked' : assistOn() ? md + ' · Assist' : md;
   $('h-mode').className = G.ranked ? 'tag rk' : 'tag';
   $('i-lie').textContent = LIE_NAME[st.lie];
   $('i-dist').textContent = onGreen ? yd(distTo(st, h)) + ' · ' + readBreak() : yd(distTo(st, h)) + ' to the pin';
@@ -379,6 +380,7 @@ function holeTitle() {
   if (!G) return '';
   if (G.warmup) return 'Warm-up hole';
   if (G.kind === 'back18') return 'Back 18 · Hole ' + (G.idx + 1);
+  if (G.kind === 'course') return G.course.name + ' · Hole ' + courseNo(G.idx) + (G.h && G.h.name ? ' · ' + G.h.name : '');
   const n = G.list[0].n;
   const pre = G.ranked ? dayLabel(n) : n === TODAY - 1 ? 'Yesterday' : 'Practice ' + (n >= 1 ? '#' + n : dateLabel(n));
   return pre + ' · Hole ' + (G.idx + 1) + ' of 2';
@@ -406,6 +408,13 @@ function startRound(kind, list, ranked, extra) {
       G.idx = G.cards.length;
     } else { save.ticket = { n, v: FL.PHYS_VERSION, holes: [], at: Date.now() }; persist(); } // the ticket is used up at the tee
   }
+  if (G.resumeCards) {
+    for (let i = 0; i < G.resumeCards.length && i < list.length; i++) {
+      const st = FL.replayRound(list[i].n, G.resumeCards[i].shots || [], list[i].slot);
+      G.cards.push(cardOf(FL.getHole(list[i].n, list[i].slot), st));
+    }
+    G.idx = G.cards.length; delete G.resumeCards;
+  }
   hideOverlay();
   if (G.idx >= list.length) return finishRound();
   loadHole(G.idx);
@@ -421,7 +430,7 @@ function loadHole(i) {
   if (st.done) return finishHole();
   setupShot();
   intro = reduced || !S.fly || G.warmup || st.strokes > 0 ? null : { t: 0 };
-  if (!intro) banner = { text: G.warmup ? 'WARM-UP' : 'HOLE ' + (i + 1), sub: 'PAR ' + h.par + ' · ' + h.len + ' YDS', t: performance.now(), ms: 1600 };
+  if (!intro) banner = { text: G.warmup ? 'WARM-UP' : 'HOLE ' + holeNo(i), sub: holeSub(h), t: performance.now(), ms: 1600 };
 }
 function cardOf(h, st) { return { n: h.n, slot: h.slot, par: h.par, s: st.strokes, holed: st.holed, pen: st.pen, hd: Math.round(st.holedDist * 10) / 10, ends: st.ends.slice(), shots: st.shots.slice() }; }
 const LIE_SND = { [T.TEE]: 'tee', [T.ROUGH]: 'rough', [T.TREES]: 'rough', [T.SAND]: 'sand' };
@@ -472,6 +481,7 @@ function endAnim() {
 }
 function finishHole() {
   G.cards[G.idx] = cardOf(G.h, G.st);
+  if (G.kind === 'course') saveCourseRun();
   if (G.idx < G.list.length - 1) return showBetween();
   finishRound();
 }
@@ -487,6 +497,7 @@ function finishRound() {
     showResult(n);
     netSubmit(n, tid);
   } else if (G.kind === 'back18') showBack18End(tot, par);
+  else if (G.kind === 'course') showCourseEnd(tot, par);
   else showPracticeEnd(tot, par);
 }
 
@@ -535,14 +546,15 @@ function spreadRows(f, par, mine) {
 }
 function scoreCls(c) { if (!c) return ''; const d = c.s - c.par; return !c.holed ? 'x' : d <= -2 ? 'eg' : d === -1 ? 'bd' : d === 0 ? '' : d === 1 ? 'bg' : 'db'; }
 // a golf scorecard, in rows of nine
-function scorecard(list, cards, other) {
+function scorecard(list, cards, other, first) {
+  first = first || 0;
   const rows = [];
   for (let s = 0; s < list.length; s += 9) {
     const part = list.slice(s, s + 9), cs = part.map((_, i) => cards[s + i]);
     const pTot = part.reduce((a, l) => a + FL.getHole(l.n, l.slot).par, 0);
     const sTot = cs.every(Boolean) ? cs.reduce((a, c) => a + c.s, 0) : '';
     const oTot = other ? part.reduce((a, _, i) => a + (other[s + i] || 0), 0) : '';
-    rows.push(`<table class="sc"><tr><th>Hole</th>${part.map((_, i) => `<th>${s + i + 1}</th>`).join('')}<th>${list.length > 9 ? (s ? 'In' : 'Out') : 'Tot'}</th></tr>
+    rows.push(`<table class="sc"><tr><th>Hole</th>${part.map((_, i) => `<th>${first + s + i + 1}</th>`).join('')}<th>${list.length > 9 ? (s ? 'In' : 'Out') : 'Tot'}</th></tr>
       <tr><td>Par</td>${part.map(l => `<td>${FL.getHole(l.n, l.slot).par}</td>`).join('')}<td>${pTot}</td></tr>
       <tr class="me"><td>You</td>${cs.map(c => `<td class="${scoreCls(c)}"${c ? ` aria-label="${c.holed ? c.s + ', ' + scoreName(c.s, c.par, true) : 'picked up'}"` : ''}><span>${c ? (c.holed ? c.s : 'X') : ''}</span></td>`).join('')}<td>${sTot}</td></tr>
       ${other ? `<tr><td>${esc(G.challenge.name)}</td>${part.map((_, i) => `<td>${other[s + i] || ''}</td>`).join('')}<td>${oTot || ''}</td></tr>` : ''}</table>`);
@@ -625,6 +637,7 @@ function home() {
       <div class="week" aria-label="This week">${wk.days.map((d, i) => `<span class="${d.today ? 'on' : ''}" style="--h:${6 + i * 3}px"><i></i>${DAYS[i]}<b>${d.r ? vp(d.r.s - d.r.par) : d.future ? '' : '–'}</b></span>`).join('')}</div>
       <nav class="menu">
         <button data-act="practice">Practice<small>Yesterday and the archive</small></button>
+        <button data-act="courses">Courses<small>${esc(courseList()[0] ? courseList()[0].name : 'Full 18 holes')}, and your own holes</small></button>
         <button data-act="b18s"><span>The Back 18<span class="pro">Pro</span></span><small>18 holes, challenge a friend</small></button>
         <button data-act="stats">Stats<small>Streaks and history</small></button>
         <button data-act="help">How to play<small>Swing, putting, scoring</small></button>
@@ -673,6 +686,101 @@ function back18Screen() {
       <button data-act="code">Take the challenge</button>
       <p class="note" id="code-msg" role="status"></p>
     </div>`, 'b18');
+}
+
+// ---------- courses: hand-built 18-hole courses (src/courses/*.json) and holes made in the editor ----------
+// A course round is a list of { n: 'c:<course id>:<index>', slot: 1, i: index }. Course rounds are never ranked.
+// Holes made in editor.html are kept in this browser under fl.myholes.v1 and show up as the course "My holes".
+const EDITOR_URL = 'editor.html';
+const MY_KEY = 'fl.myholes.v1';
+function loadMyHoles() {
+  try {
+    const m = JSON.parse(localStorage.getItem(MY_KEY));
+    if (m && Array.isArray(m.holes) && m.holes.length) FL.addCourse({ id: 'my', name: m.name || 'My holes', about: 'Holes you made in the hole editor.', holes: m.holes, mine: true });
+    else delete FL.COURSES.my;
+  } catch (e) {}
+}
+loadMyHoles();
+const courseList = () => Object.values(FL.COURSES).sort((a, b) => (a.mine ? 1 : 0) - (b.mine ? 1 : 0));
+let courseSel = null, courseHoleSel = 0, courseArt = null;
+const courseNo = idx => G.list[idx].i + 1;
+const holeNo = idx => G && G.kind === 'course' ? courseNo(idx) : idx + 1;
+const holeSub = h => (h.name ? h.name.toUpperCase() + ' · ' : '') + 'PAR ' + h.par + ' · ' + h.len + ' YDS';
+const courseHoles = (id, from, count) => { const l = []; for (let i = from; i < from + count; i++) l.push({ n: FL.courseKey(id, i), slot: 1, i }); return l; };
+function startCourse(id, from, count) {
+  const c = FL.COURSES[id]; if (!c) return coursesScreen();
+  from = Math.max(0, Math.min(from, c.holes.length - 1)); count = Math.max(1, Math.min(count, c.holes.length - from));
+  save.courseRun = null; persist();
+  startRound('course', courseHoles(id, from, count), false, { course: { id, name: c.name } });
+}
+// progress is kept after every hole, with the shots, so an 18-hole round can be finished another day
+function saveCourseRun() {
+  save.courseRun = { id: G.course.id, from: G.list[0].i, count: G.list.length, v: FL.PHYS_VERSION, cards: G.cards.map(c => ({ s: c.s, holed: c.holed, pen: c.pen, shots: c.shots })) };
+  if (G.cards.length >= G.list.length) save.courseRun = null;
+  persist();
+}
+function resumeCourse() {
+  const r = save.courseRun, c = r && FL.COURSES[r.id]; if (!c) { save.courseRun = null; persist(); return coursesScreen(); }
+  const list = courseHoles(r.id, r.from, r.count);
+  G = null;
+  startRound('course', list, false, { course: { id: r.id, name: c.name }, resumeCards: r.cards });
+}
+function courseBest(id, from, count) { const b = save.courseBest && save.courseBest[id + ':' + from + ':' + count]; return b == null ? null : b; }
+function coursesScreen() {
+  mode = 'home'; menuMode(); loadMyHoles();
+  const list = courseList();
+  if (!courseSel || !FL.COURSES[courseSel]) courseSel = list.length ? list[0].id : null;
+  const c = FL.COURSES[courseSel];
+  const r = save.courseRun, rc = r && FL.COURSES[r.id];
+  if (!c) return showOverlay(`<div class="card">${backBtn()}<h1>Courses</h1><p class="note">No courses yet.</p><button data-act="editor">Open the hole editor</button></div>`, 'courses');
+  const n = c.holes.length, hs = c.holes.map((_, i) => FL.getHole(FL.courseKey(c.id, i), 1));
+  courseHoleSel = Math.max(0, Math.min(n - 1, courseHoleSel));
+  const par = hs.reduce((a, h) => a + h.par, 0), yds = hs.reduce((a, h) => a + h.len, 0), sel = hs[courseHoleSel];
+  // the flyover behind the menu shows the hole picked below
+  if (!courseArt || courseArt.h !== sel) courseArt = { h: sel, art: renderGround(sel) };
+  G = { kind: 'course', course: { id: c.id, name: c.name }, list: [{ n: sel.n, slot: 1, i: courseHoleSel }], idx: 0, cards: [], h: sel, st: FL.newRound(sel), art: courseArt.art };
+  const best = courseBest(c.id, 0, n);
+  showOverlay(`
+    <div class="card">
+      ${backBtn()}
+      <h1>Courses</h1>
+      ${list.length > 1 ? `<div class="two">${list.map(k => `<button data-act="crs-pick" data-id="${esc(k.id)}" aria-pressed="${k.id === c.id}"${k.id === c.id ? ' class="on"' : ''}>${esc(k.name)}</button>`).join('')}</div>` : ''}
+      ${r && rc ? `<button class="big" data-act="crs-resume" autofocus>Carry on: ${esc(rc.name)}, hole ${r.from + r.cards.length + 1}</button>` : ''}
+      <h2>${esc(c.name)}</h2>
+      <p class="facts"><b>${n} hole${n === 1 ? '' : 's'} · par ${par}</b> · ${yds} yd${best != null ? ' · your best ' + best + ' (' + vp(best - par) + ')' : ''}</p>
+      ${c.about ? `<p class="note">${esc(c.about)}</p>` : ''}
+      ${n >= 18 ? `<button class="${r && rc ? '' : 'big'}" data-act="crs-18"${r && rc ? '' : ' autofocus'}>Play all 18</button>
+      <div class="two"><button data-act="crs-f9">Front nine</button><button data-act="crs-b9">Back nine</button></div>`
+      : n > 1 ? `<button class="big" data-act="crs-18">Play all ${n}</button>` : ''}
+      <h2>One hole</h2>
+      <div class="stepper">
+        <button data-act="crs-prev" aria-label="Previous hole" ${courseHoleSel <= 0 ? 'disabled' : ''}>◀</button>
+        <div><b>Hole ${courseHoleSel + 1}${sel.name ? ': ' + esc(sel.name) : ''}</b><small>Par ${sel.par} · ${sel.len} yd · wind ${sel.wind.mph ? sel.wind.mph + ' mph' : 'calm'}</small></div>
+        <button data-act="crs-next" aria-label="Next hole" ${courseHoleSel >= n - 1 ? 'disabled' : ''}>▶</button>
+      </div>
+      <button data-act="crs-one">Play this hole</button>
+      <p class="note">Course rounds don't count toward your daily stats or streak.</p>
+      <h2>Make your own</h2>
+      <p class="note">Draw holes in the hole editor, test them against the bots, then play them here as "My holes".</p>
+      <button data-act="editor">Open the hole editor</button>
+    </div>`, 'courses');
+}
+function showCourseEnd(tot, par) {
+  const k = G.course.id + ':' + G.list[0].i + ':' + G.list.length;
+  save.courseBest = save.courseBest || {};
+  const prev = save.courseBest[k], isBest = G.list.length > 1 && (prev == null || tot < prev);
+  if (isBest) save.courseBest[k] = tot;
+  save.courseRun = null; persist();
+  const span = G.list.length === 1 ? 'Hole ' + (G.list[0].i + 1) : G.list.length >= 18 ? '18 holes' : G.list[0].i === 0 ? 'Front nine' : G.list[0].i === 9 && G.list.length === 9 ? 'Back nine' : G.list.length + ' holes';
+  showOverlay(`
+    <div class="card result">
+      <p class="kick">${esc(G.course.name)} · ${span} · par ${par}</p>
+      <h1>${tot} <small>(${vp(tot - par)})</small></h1>
+      ${isBest && prev != null ? `<p class="facts"><b>New best, ${prev - tot} better than before.</b></p>` : prev != null && G.list.length > 1 ? `<p class="facts">Your best here is ${prev}.</p>` : ''}
+      ${scorecard(G.list, G.cards, null, G.list[0].i)}
+      <div class="two"><button class="big" data-act="crs-again" autofocus>Play again</button><button data-act="courses">Courses</button></div>
+      <button data-act="home">Menu</button>
+    </div>`, 'result');
 }
 // ---------- golfers: six presets, and the Pro character creator (see golfer.js) ----------
 let draft = null, draftPart = 'shirt', draftBase = 0;
@@ -870,7 +978,7 @@ function pauseScreen() {
       <div class="two"><button data-act="help-p">How to play</button><button data-act="settings-p">Settings</button></div>
       ${ranked ? '' : `<button data-act="restart">Restart this hole</button>`}
       <button data-act="quit">Quit to menu</button>
-      <p class="note">${ranked ? 'Your ranked round is saved shot by shot. Resume it from the menu any time today.' : 'Practice rounds are not saved.'}</p>
+      <p class="note">${ranked ? 'Your ranked round is saved shot by shot. Resume it from the menu any time today.' : G.kind === 'course' ? 'Course rounds are saved after every hole. Carry on from Courses.' : 'Practice rounds are not saved.'}</p>
     </div>`, 'pause');
 }
 function resume() {
@@ -925,9 +1033,9 @@ function showBetween() {
       <p class="kick">${holeTitle()} · Par ${c.par}</p>
       <h1>${scoreName(c.s, c.par, c.holed)}</h1>
       <p class="facts">${c.holed ? c.s + ' strokes' : 'Picked up'} · ${vp(tot)} for the round</p>
-      ${G.kind === 'back18' ? scorecard(G.list, G.cards, G.challenge && G.challenge.cards) : ''}
-      <button class="big" data-act="next" autofocus>Next: hole ${G.idx + 2}, par ${h.par}, ${h.len} yd</button>
-      ${G.ranked ? '<p class="note">Your round is saved. You can leave and finish it later today.</p>' : ''}
+      ${G.kind === 'back18' ? scorecard(G.list, G.cards, G.challenge && G.challenge.cards) : G.kind === 'course' ? scorecard(G.list, G.cards, null, G.list[0].i) : ''}
+      <button class="big" data-act="next" autofocus>Next: hole ${holeNo(G.idx + 1)}${h.name ? ' (' + esc(h.name) + ')' : ''}, par ${h.par}, ${h.len} yd</button>
+      ${G.ranked ? '<p class="note">Your round is saved. You can leave and finish it later today.</p>' : G.kind === 'course' ? '<p class="note">Your round is saved after every hole. Leave any time and carry on from Courses.</p>' : ''}
     </div>`, 'between');
 }
 function showPracticeEnd(tot, par) {
@@ -1012,6 +1120,17 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'arc-play') startRound('practice', dayList(archiveDay), false);
   else if (a === 'next') loadHole(G.idx + 1);
   else if (a === 'b18s') back18Screen();
+  else if (a === 'courses') coursesScreen();
+  else if (a === 'crs-pick') { courseSel = b.dataset.id; coursesScreen(); }
+  else if (a === 'crs-18') startCourse(courseSel, 0, 18);
+  else if (a === 'crs-f9') startCourse(courseSel, 0, 9);
+  else if (a === 'crs-b9') startCourse(courseSel, 9, 9);
+  else if (a === 'crs-one') startCourse(courseSel, courseHoleSel, 1);
+  else if (a === 'crs-prev') { courseHoleSel--; coursesScreen(); }
+  else if (a === 'crs-next') { courseHoleSel++; coursesScreen(); }
+  else if (a === 'crs-resume') resumeCourse();
+  else if (a === 'crs-again') startCourse(G.course.id, G.list[0].i, G.list.length);
+  else if (a === 'editor') location.href = EDITOR_URL;
   else if (a === 'b18') startRound('back18', back18List(TODAY - 1), false);
   else if (a === 'code') {
     const raw = $('code').value.trim();
@@ -1654,7 +1773,7 @@ function drawInfo() {
   const h = G.h, st = G.st;
   cx.font = '10px ' + FF; cx.textAlign = 'left'; cx.textBaseline = 'top';
   box(5, 5, 104, 39);
-  cx.fillStyle = '#ffd23f'; cx.fillText((G.warmup ? 'WARM-UP' : G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
+  cx.fillStyle = '#ffd23f'; cx.fillText((G.warmup ? 'WARM-UP' : G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : G.kind === 'course' ? 'HOLE ' + courseNo(G.idx) + '   ' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
   cx.fillStyle = '#f2f7ee'; cx.fillText(h.len + ' YDS', 10, 19);
   cx.fillText(mode === 'home' || mode === 'result' || mode === 'between' || intro ? 'FLYOVER' : anim || mode === 'wait' ? 'SHOT ' + st.shots.length : 'SHOT ' + (st.strokes + 1) + '   ' + Math.round(distTo(st, h)) + ' TO PIN', 10, 30);
   box(5, SH - 30, 60, 25);
@@ -1854,7 +1973,7 @@ function frame(now) {
     else if (intro && mode === 'play') {
       intro.t += dt / 3.2;
       view = flyView(G.h, easeInOut(Math.min(1, intro.t)) * 1.15);
-      if (intro.t >= 1) { intro = null; introEnd = now; startGlide(1100); banner = { text: 'HOLE ' + (G.idx + 1), sub: 'PAR ' + G.h.par + ' · ' + G.h.len + ' YDS', t: now, ms: 1400 }; }
+      if (intro.t >= 1) { intro = null; introEnd = now; startGlide(1100); banner = { text: 'HOLE ' + holeNo(G.idx), sub: holeSub(G.h), t: now, ms: 1400 }; }
       hud();
     }
     else if (anim) {
@@ -1969,7 +2088,14 @@ document.addEventListener('visibilitychange', () => {
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => AU.unlock(), { once: true, capture: true });
 
 cx.imageSmoothingEnabled = false;
-titleScreen();
+{
+  const q = new URLSearchParams(location.search), cid = q.get('course') || q.get('play');
+  if (cid && FL.COURSES[cid]) {
+    const hn = Number(q.get('hole')) || 0;
+    save.seenHelp = true; persist(); courseSel = cid;
+    if (hn) startCourse(cid, hn - 1, 1); else startCourse(cid, 0, FL.COURSES[cid].holes.length);
+  } else titleScreen();
+}
 netInit().then(syncPro);
 requestAnimationFrame(loop);
 window.__FLD = { get anim() { return anim; }, get perf() { return { renders, autoSaver, slowAvg: +slowAvg.toFixed(2) }; }, get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; }, hint: () => (mode === "play" && G ? suggestedMeter() : null) };

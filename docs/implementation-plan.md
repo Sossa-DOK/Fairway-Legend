@@ -1,10 +1,12 @@
 # Fairway Legend implementation plan
 
+> **Schedule change, 21 Dec 2026:** Dan moved the launch and first player test to **11 February 2027**. Everything before it (hole bank, server, web wired to the server, a short closed beta) fits in the weeks up to that date; the steps below are re-dated to match. CrazyGames was dropped on 16 Dec 2026 in favour of self-hosting.
+
 As of 16 Dec 2026. The live, editable copy is the [Claude doc](https://claude.ai/artifact/5yG76e7FLW7YNVWmHWYqeQ); this file is a snapshot.
 
 ## Summary
 
-Launch Fairway Legend Daily on the web and CrazyGames first (target: March 2027), then bring the full game with a Daily mode to Steam (target: late 2027). The browser game already plays end to end, so the work left is a server, accounts, payments and the Steam port, in that order.
+Launch Fairway Legend Daily on the web first (target: **11 February 2027**, on Dan's own site), then bring the full game with a Daily mode to Steam (target: late 2027). The browser game already plays end to end, so the work left is a server, accounts, payments and the Steam port, in that order.
 
 **Where it stands today (16 Dec 2026).**
 
@@ -40,22 +42,22 @@ Nine phases, each made of steps you can finish in an evening or a weekend. A pha
    - [ ] Record 20 real rounds (Copy replay data) as golden replays; CI re-scores them with `verify-replay.js`.
    - [ ] GitHub Action: build `web/index.html`, run both checks on every PR.
    - Gate: CI is green, and a deliberate one-line physics change turns it red.
-2. **Hole bank (1 weekend, Jan 2027).**
+2. **Hole bank (1 weekend, Jan 2027).** Hand-built holes now exist (course mode, hole editor): the bank can mix them with generated holes.
    - [ ] Script that writes each day's two holes (params, par, bot spread) to `holes/NNNN.json`.
    - [ ] Game loads the bank file when present, else generates. Past days never regenerate.
    - [ ] Override file to swap a hole by hand.
    - Gate: changing the generator leaves every past day's bank file untouched.
 3. **Server MVP (2–3 weekends, Jan 2027).** Tickets, round submit, replay check, today's spread, top 50. See Backend and leaderboards.
    - Gate: 1,000 recorded rounds submit and re-score to exactly the client's numbers; a second ticket for the same day is refused.
-4. **Web wired to server (1 weekend, Feb 2027).**
+4. **Web wired to server (1 weekend, late Jan 2027).**
    - [ ] Ranked round asks for a ticket at the first tee and submits the replay at the end.
    - [ ] Spread and top 50 come from the server; bot spread stays as the offline fallback.
    - [ ] Streaks saved on the server against the device ID, local copy kept.
    - [ ] Send the time-zone offset with each ticket request (decided: the end of the player's local day is a hard cut-off); weekly card counts a missed day as +5.
    - Gate: play from two browsers and both appear on the same board.
-5. **Closed beta (2 weeks, Feb 2027).** Friends and family on danserver. Track day-2 and day-7 return.
+5. **Closed beta (2 weeks, late Jan to 10 Feb 2027).** Friends and family on danserver. Track day-2 and day-7 return.
    - Gate: day-7 return at or above the target you set before the beta (suggest 25%).
-6. **CrazyGames and own-site launch (2 weekends, Mar 2027).** Move to the VPS, add the CrazyGames SDK, submit on the Basic tier. See Launch checklists.
+6. **Own-site launch (11 Feb 2027).** Move the server to its host, point the domain at the game, open it to players. See Launch checklists.
    - Gate: accepted on CrazyGames; the server holds up through the first week.
 7. **Accounts, Pro and weekly board (3 weekends, Apr–May 2027).** Optional login, the Back 18 Pro unlock on the web, weekly leaderboard, friends leagues.
    - Gate: a test purchase unlocks Pro on a second device after login; a refund removes it.
