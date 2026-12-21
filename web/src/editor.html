@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fairway Legend hole editor</title>
+<style>
+:root{color-scheme:dark;--bg:#0e3322;--deep:#0a2418;--ink:#f2f7ee;--soft:#b9d3c0;--acc:#ff4d3d;--gold:#ffd23f;--line:#2d6b49}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:10px;padding:6px 10px;background:var(--deep);border-bottom:2px solid var(--line);flex-wrap:wrap}
+header h1{font-size:16px;margin:0 8px 0 0}
+button,select,input{font:inherit;color:var(--ink);background:#1d5a3b;border:0;padding:5px 9px;min-height:32px}
+button{cursor:pointer;box-shadow:inset -2px -2px 0 #0003,inset 2px 2px 0 #fff2}
+button:hover{background:#246c47}
+button.on{background:var(--gold);color:#0a2418}
+button.go{background:var(--acc)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+input,select{background:#0a2418;border:1px solid var(--line)}
+input[type=number]{width:64px}
+.wrap{flex:1;display:flex;min-height:0}
+#view{flex:1;overflow:auto;position:relative;background:#081b12}
+#cv{display:block;image-rendering:pixelated;cursor:crosshair}
+aside{width:340px;overflow:auto;padding:8px 10px 30px;border-left:2px solid var(--line);background:#0c2b1d}
+aside h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--gold);margin:14px 0 6px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0}
+.row label{display:flex;gap:4px;align-items:center;color:var(--soft)}
+.tools{display:flex;gap:4px;flex-wrap:wrap}
+.tools button{padding:4px 8px;min-height:30px}
+.note{color:var(--soft);font-size:12.5px;margin:4px 0}
+.warn{color:#ffb4a8}
+.ok{color:#a6f08a}
+#holes button{display:block;width:100%;text-align:left;margin:2px 0}
+textarea{width:100%;height:120px;background:#0a2418;color:var(--ink);border:1px solid var(--line);font:12px ui-monospace,monospace}
+.sw{display:inline-block;width:10px;height:10px;margin-right:4px;vertical-align:middle;border:1px solid #0006}
+#status{margin-left:auto;color:var(--soft);font-size:12.5px}
+kbd{background:#0a2418;border:1px solid var(--line);padding:0 4px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hole editor</h1>
+  <div class="tools" id="tools" role="toolbar" aria-label="Tools"></div>
+  <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
+  <label>Zoom <select id="zoom"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+  <button class="go" id="play">Play this hole</button>
+  <span id="status"></span>
+</header>
+<div class="wrap">
+  <div id="view"><canvas id="cv"></canvas></div>
+  <aside>
+    <h2>Hole</h2>
+    <div class="row"><label>Name <input id="f-name" maxlength="24" style="width:150px"></label><label>Par <select id="f-par"><option>3</option><option>4</option><option>5</option><option>6</option></select></label></div>
+    <div class="row"><label>Map width <input type="number" id="f-w" min="80" max="400" step="10"></label><label>height <input type="number" id="f-h" min="120" max="800" step="10"></label></div>
+    <div class="row"><label>Wind toward <input type="number" id="f-wd" min="0" max="359" step="22.5">°</label><label><input type="number" id="f-wm" min="0" max="25"> mph</label></div>
+    <div class="row"><label>Green breaks toward <input type="number" id="f-sd" min="0" max="359" step="15">°</label><label>by <input type="number" id="f-sm" min="0" max="1" step="0.05"></label></div>
+    <p class="note">Angles: 0° is up the screen (away from the tee), 90° is to the right. Wind blows toward that way.</p>
+    <div id="stats"></div>
+    <div class="row"><button id="bots">Test with 160 bots</button><span id="botres" class="note"></span></div>
+
+    <h2>Selected</h2>
+    <div id="sel"><p class="note">Click a shape, a route point, the tee or the pin.</p></div>
+
+    <h2>My holes</h2>
+    <div id="holes"></div>
+    <div class="row"><button id="new">New hole</button><button id="dup">Copy this hole</button><button id="del">Delete</button></div>
+    <div class="row"><label>Start from a course hole <select id="tpl"></select></label></div>
+    <div class="row"><button class="go" id="playall">Play all my holes</button></div>
+
+    <h2>Share or add to the game</h2>
+    <p class="note">Export gives the hole as JSON. To add it to the game for everyone, put it in a course file in <code>web/src/courses/</code>.</p>
+    <div class="row"><button id="exp">Export this hole</button><button id="expall">Export all as a course</button><button id="imp">Import</button></div>
+    <textarea id="io" spellcheck="false" placeholder="Exported JSON appears here. Paste a hole or a course here and press Import."></textarea>
+
+    <h2>How to draw</h2>
+    <p class="note"><b>Select</b>: drag points and shapes. <b>Route</b>: click to add a point to the centre line (tee to green); each point has a fairway and rough width. <b>Bunker, Green, Trees, Pond</b>: click to drop an oval. <b>Water, Lake, Rough, Fairway, Out of bounds</b>: click points, then double-click or press <kbd>Enter</kbd> to finish. <kbd>Delete</kbd> removes the selected thing. Shapes paint in order, later ones on top, and never cover the green or tee.</p>
+  </aside>
+</div>
+<script>
+/*CORE*/
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const T = FL.T;
+const PAL = { 0: [36, 80, 44], 1: [63, 123, 48], 2: [98, 173, 65], 3: [134, 211, 94], 4: [236, 217, 160], 5: [59, 127, 214], 6: [108, 184, 74], 7: [111, 189, 75], 9: [154, 143, 116] };
+const KEY = 'fl.myholes.v1';
+const TOOLS = [
+  ['select', 'Select'], ['route', 'Route'], ['sand', 'Bunker', 'e'], ['green', 'Green', 'e'], ['treesE', 'Tree clump', 'e'], ['pond', 'Pond', 'e'],
+  ['water', 'Water', 'p'], ['rough', 'Rough', 'p'], ['fair', 'Fairway', 'p'], ['trees', 'Trees', 'p'], ['ob', 'Out of bounds', 'p'], ['tee', 'Tee'], ['pin', 'Pin'],
+];
+const DEF_E = { sand: [6, 4], green: [12, 9], treesE: [6, 7], pond: [14, 10] };
+const TYPE_OF = { sand: 'sand', green: 'green', treesE: 'trees', pond: 'water', water: 'water', rough: 'rough', fair: 'fair', trees: 'trees', ob: 'ob' };
+const uid = () => 'my-' + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+function newSpec(par) {
+  par = par || 4;
+  const H = par === 3 ? 240 : par === 4 ? 440 : 560, L = H - 70;
+  return { id: uid(), name: 'New hole', par, size: [200, H], tee: [100, H - 25], pin: [100, 46], wind: [0, 5], slope: [180, 0.3],
+    route: par === 3 ? [[100, H - 25, 0, 20], [100, H - 70, 0, 24], [100, 48, 0, 22]]
+      : [[100, H - 25, 0, 22], [100, H - 80, 0, 26], [100, H - 120, 17, 30], [100, H - 120 - Math.round(L * 0.45), 17, 30], [100, 75, 14, 24], [100, 48, 0, 22]],
+    greens: [[100, 48, 14, 10, 0]], shapes: [{ t: 'sand', e: [84, 62, 6, 4, 20] }, { t: 'sand', e: [117, 40, 6, 4, 0] }] };
+}
+let store;
+try { store = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+if (!store || !Array.isArray(store.holes) || !store.holes.length) store = { name: 'My holes', holes: [newSpec(4)], cur: 0 };
+let cur = Math.min(store.cur || 0, store.holes.length - 1);
+let spec = store.holes[cur];
+let tool = 'select', sel = null, drawing = null, drag = null, zoom = 2, hole = null, undo = [];
+const persist = () => { store.cur = cur; try { localStorage.setItem(KEY, JSON.stringify(store)); $('status').textContent = 'Saved in this browser'; } catch (e) { $('status').textContent = 'Could not save: ' + e.message; } };
+const snap = () => { undo.push(JSON.stringify(spec)); if (undo.length > 80) undo.shift(); };
+const r1 = v => Math.round(v * 10) / 10;
+
+// ---------- drawing ----------
+const cv = $('cv'), cx = cv.getContext('2d');
+let base = null;
+function rebuild() {
+  spec.shapes = spec.shapes || []; spec.greens = spec.greens || [];
+  hole = FL.buildHole(spec, 'x:edit');
+  const W = hole.W, H = hole.H, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'), img = g.createImageData(W, H), d = img.data;
+  for (let i = 0; i < W * H; i++) { const col = PAL[hole.grid[i]] || [255, 0, 255]; d[i * 4] = col[0]; d[i * 4 + 1] = col[1]; d[i * 4 + 2] = col[2]; d[i * 4 + 3] = 255; }
+  g.putImageData(img, 0, 0); base = c;
+  draw(); stats(); persist();
+}
+function draw() {
+  const W = hole.W, H = hole.H; cv.width = W * zoom; cv.height = H * zoom;
+  cx.imageSmoothingEnabled = false; cx.drawImage(base, 0, 0, W * zoom, H * zoom);
+  const P = (x, y) => [x * zoom, y * zoom];
+  cx.lineWidth = 1;
+  // route
+  cx.strokeStyle = '#ffffffb0'; cx.setLineDash([4, 3]); cx.beginPath();
+  spec.route.forEach((q, i) => { const [a, b] = P(q[0], q[1]); i ? cx.lineTo(a, b) : cx.moveTo(a, b); }); cx.stroke(); cx.setLineDash([]);
+  spec.route.forEach((q, i) => dot(q[0], q[1], sel && sel.k === 'route' && sel.i === i ? '#ffd23f' : '#ffffff', 3));
+  // shapes
+  const out = (sh, on) => {
+    cx.strokeStyle = on ? '#ffd23f' : '#00000060'; cx.lineWidth = on ? 2 : 1;
+    if (sh.e) { const [x, y, rx, ry, rot] = sh.e; cx.beginPath(); cx.ellipse(x * zoom, y * zoom, rx * zoom, ry * zoom, (rot || 0) * Math.PI / 180, 0, Math.PI * 2); cx.stroke(); if (on) dot(x, y, '#ffd23f', 3); }
+    else { const pts = sh.p || sh.l; cx.beginPath(); pts.forEach((q, i) => { const [a, b] = P(q[0], q[1]); i ? cx.lineTo(a, b) : cx.moveTo(a, b); }); if (sh.p) cx.closePath(); cx.stroke(); if (on) pts.forEach(q => dot(q[0], q[1], '#ffd23f', 2.5)); }
+  };
+  spec.shapes.forEach((sh, i) => out(sh, sel && sel.k === 'shape' && sel.i === i));
+  spec.greens.forEach((e, i) => out({ e }, sel && sel.k === 'green' && sel.i === i));
+  if (drawing) { cx.strokeStyle = '#ffd23f'; cx.lineWidth = 2; cx.beginPath(); drawing.pts.forEach((q, i) => { const [a, b] = P(q[0], q[1]); i ? cx.lineTo(a, b) : cx.moveTo(a, b); }); cx.stroke(); drawing.pts.forEach(q => dot(q[0], q[1], '#ffd23f', 2.5)); }
+  // tee and pin
+  dot(spec.tee[0], spec.tee[1], sel && sel.k === 'tee' ? '#ffd23f' : '#ffffff', 4);
+  const [px, py] = P(spec.pin[0], spec.pin[1]);
+  cx.fillStyle = '#fff'; cx.fillRect(px - 1, py - 22, 2, 22); cx.fillStyle = sel && sel.k === 'pin' ? '#ffd23f' : '#ff4d3d'; cx.fillRect(px + 1, py - 22, 11, 7);
+  cx.fillStyle = '#000'; cx.beginPath(); cx.arc(px, py, 2.5, 0, 7); cx.fill();
+  // yardage rings from the tee every 50 yards
+  cx.strokeStyle = '#ffffff22'; for (let r = 100; r < 700; r += 50) { cx.beginPath(); cx.arc(spec.tee[0] * zoom, spec.tee[1] * zoom, r * zoom, Math.PI, 2 * Math.PI); cx.stroke(); }
+  cx.fillStyle = '#ffffff66'; cx.font = '11px system-ui'; for (let r = 100; r < 700; r += 50) if (spec.tee[1] - r > 0) cx.fillText(r + '', spec.tee[0] * zoom + 3, (spec.tee[1] - r) * zoom - 2);
+}
+function dot(x, y, col, r) { cx.fillStyle = '#000'; cx.beginPath(); cx.arc(x * zoom, y * zoom, r + 1.5, 0, 7); cx.fill(); cx.fillStyle = col; cx.beginPath(); cx.arc(x * zoom, y * zoom, r, 0, 7); cx.fill(); }
+
+// ---------- side panel ----------
+function stats() {
+  const w = FL.checkHole(hole);
+  $('stats').innerHTML = `<p class="note"><b>${hole.len} yards</b> along the route, par ${hole.par}. ${parHint(hole)}</p>` + (w.length ? w.map(t => `<p class="note warn">⚠ ${t}</p>`).join('') : '<p class="note ok">No problems found.</p>');
+  $('botres').textContent = '';
+}
+const parHint = h => { const L = h.len; const p = L < 250 ? 3 : L < 470 ? 4 : L < 620 ? 5 : 6; return p === h.par ? '' : `At this length a par ${p} is usual.`; };
+function testBots() {
+  const f = FL.botRounds(hole, 160, FL.hashStr(spec.id + ':bot'));
+  let sum = 0, holed = 0; for (const v of f) { sum += Math.min(v, FL.MAX_STROKES); if (v <= FL.MAX_STROKES) holed++; }
+  const avg = sum / f.length, p = hole.par;
+  const v = avg < p - 0.3 ? 'too easy for the bots' : avg > p + 1.4 ? 'too hard for the bots' : 'about right';
+  $('botres').innerHTML = `Bots average <b>${avg.toFixed(2)}</b> (${Math.round(100 * holed / f.length)}% holed): <span class="${v === 'about right' ? 'ok' : 'warn'}">${v}</span>. Daily holes aim for ${p - 0.3} to ${p + 1.4}.`;
+}
+function fillHole() {
+  $('f-name').value = spec.name || ''; $('f-par').value = spec.par; $('f-w').value = spec.size[0]; $('f-h').value = spec.size[1];
+  $('f-wd').value = spec.wind[0]; $('f-wm').value = spec.wind[1]; $('f-sd').value = spec.slope[0]; $('f-sm').value = spec.slope[1];
+  $('holes').innerHTML = store.holes.map((h, i) => `<button data-h="${i}" class="${i === cur ? 'on' : ''}">${i + 1}. ${esc(h.name || 'Hole')} · par ${h.par}</button>`).join('');
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const TYPES = ['sand', 'water', 'trees', 'rough', 'fair', 'fringe', 'ob', 'green'];
+const TLABEL = { sand: 'Bunker', water: 'Water', trees: 'Trees', rough: 'Rough', fair: 'Fairway', fringe: 'Fringe', ob: 'Out of bounds', green: 'Green' };
+function fillSel() {
+  const el = $('sel');
+  if (!sel) { el.innerHTML = '<p class="note">Click a shape, a route point, the tee or the pin.</p>'; return; }
+  const num = (k, v, step, lab) => `<label>${lab} <input type="number" data-k="${k}" value="${r1(v)}" step="${step || 1}"></label>`;
+  if (sel.k === 'tee' || sel.k === 'pin') { el.innerHTML = `<p class="note">${sel.k === 'tee' ? 'Tee' : 'Pin'}: drag it, or type a spot.</p><div class="row">${num('x', spec[sel.k][0], 1, 'x')}${num('y', spec[sel.k][1], 1, 'y')}</div>`; }
+  else if (sel.k === 'route') {
+    const q = spec.route[sel.i];
+    el.innerHTML = `<p class="note">Route point ${sel.i + 1} of ${spec.route.length}. A fairway width of 0 leaves no fairway there (off the tee, or before a carry).</p>
+      <div class="row">${num('fw', q[2], 1, 'Fairway half-width')}</div><div class="row">${num('rw', q[3], 1, 'Rough half-width')}</div>
+      <div class="row"><button data-a="rins">Add a point after this</button><button data-a="rdel">Delete point</button></div>`;
+  } else if (sel.k === 'green') {
+    const e = spec.greens[sel.i];
+    el.innerHTML = `<p class="note">Green part ${sel.i + 1} of ${spec.greens.length}. Add more parts for kidney or L-shaped greens.</p>
+      <div class="row">${num('rx', e[2], 0.5, 'Width')}${num('ry', e[3], 0.5, 'Depth')}${num('rot', e[4] || 0, 5, 'Turn')}</div>
+      <div class="row"><button data-a="del">Delete part</button></div>`;
+  } else {
+    const sh = spec.shapes[sel.i];
+    el.innerHTML = `<div class="row"><label>Type <select data-k="t">${TYPES.filter(t => t !== 'green').map(t => `<option value="${t}"${t === sh.t ? ' selected' : ''}>${TLABEL[t]}</option>`).join('')}</select></label>
+      ${num('wob', sh.wob != null ? sh.wob : '', 0.5, 'Ragged edge')}</div>
+      ${sh.e ? `<div class="row">${num('rx', sh.e[2], 0.5, 'Width')}${num('ry', sh.e[3], 0.5, 'Depth')}${num('rot', sh.e[4] || 0, 5, 'Turn')}</div>` : `<p class="note">${(sh.p || sh.l).length} points. Drag the outline to move it, the dots to reshape it.</p>`}
+      ${sh.l ? `<div class="row">${num('lw', sh.l[0][2], 0.5, 'Half-width')}</div>` : ''}
+      <div class="row"><label><input type="checkbox" data-k="over"${sh.over ? ' checked' : ''}> May cover the green and tee</label></div>
+      <div class="row"><button data-a="up">Paint later</button><button data-a="down">Paint earlier</button><button data-a="del">Delete</button></div>`;
+  }
+}
+$('sel').addEventListener('change', ev => {
+  const k = ev.target.dataset.k; if (!k || !sel) return; snap();
+  const v = ev.target.type === 'checkbox' ? ev.target.checked : ev.target.tagName === 'SELECT' ? ev.target.value : ev.target.value === '' ? null : Number(ev.target.value);
+  if (sel.k === 'tee' || sel.k === 'pin') { spec[sel.k][k === 'x' ? 0 : 1] = v; if (sel.k === 'tee' && k) { spec.route[0][0] = spec.tee[0]; spec.route[0][1] = spec.tee[1]; } }
+  else if (sel.k === 'route') spec.route[sel.i][k === 'fw' ? 2 : 3] = Math.max(0, v || 0);
+  else {
+    const sh = sel.k === 'green' ? { e: spec.greens[sel.i] } : spec.shapes[sel.i];
+    if (k === 't') sh.t = v; else if (k === 'wob') { if (v == null) delete sh.wob; else sh.wob = Math.max(0, v); }
+    else if (k === 'over') { if (v) sh.over = true; else delete sh.over; }
+    else if (k === 'lw') sh.l.forEach(q => { q[2] = Math.max(0.5, v); });
+    else if (sh.e) sh.e[k === 'rx' ? 2 : k === 'ry' ? 3 : 4] = k === 'rot' ? v : Math.max(1, v);
+  }
+  rebuild(); fillSel();
+});
+$('sel').addEventListener('click', ev => {
+  const a = ev.target.dataset.a; if (!a || !sel) return; snap();
+  if (a === 'rins') { const q = spec.route[sel.i], n = spec.route[sel.i + 1] || spec.pin; spec.route.splice(sel.i + 1, 0, [r1((q[0] + n[0]) / 2), r1((q[1] + n[1]) / 2), q[2] || 15, q[3] || 26]); sel.i++; }
+  else if (a === 'rdel') { if (sel.i === 0 || spec.route.length <= 2) return; spec.route.splice(sel.i, 1); sel = null; }
+  else if (a === 'del') { if (sel.k === 'green') { if (spec.greens.length > 1) spec.greens.splice(sel.i, 1); } else spec.shapes.splice(sel.i, 1); sel = null; }
+  else if (a === 'up' && sel.i < spec.shapes.length - 1) { const s2 = spec.shapes; [s2[sel.i], s2[sel.i + 1]] = [s2[sel.i + 1], s2[sel.i]]; sel.i++; }
+  else if (a === 'down' && sel.i > 0) { const s2 = spec.shapes; [s2[sel.i], s2[sel.i - 1]] = [s2[sel.i - 1], s2[sel.i]]; sel.i--; }
+  rebuild(); fillSel();
+});
+for (const [id, fn] of [['f-name', v => { spec.name = v; }], ['f-par', v => { spec.par = Number(v); }], ['f-w', v => { spec.size[0] = clampN(v, 80, 400); }], ['f-h', v => { spec.size[1] = clampN(v, 120, 800); }],
+  ['f-wd', v => { spec.wind[0] = Number(v) || 0; }], ['f-wm', v => { spec.wind[1] = clampN(v, 0, 25); }], ['f-sd', v => { spec.slope[0] = Number(v) || 0; }], ['f-sm', v => { spec.slope[1] = Math.max(0, Math.min(1, Number(v) || 0)); }]])
+  $(id).addEventListener('change', ev => { snap(); fn(ev.target.value); rebuild(); fillHole(); });
+const clampN = (v, a, b) => Math.max(a, Math.min(b, Math.round(Number(v) || a)));
+
+// ---------- tools and mouse ----------
+$('tools').innerHTML = TOOLS.map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('');
+function setTool(t) { tool = t; drawing = null; for (const b of $('tools').children) b.classList.toggle('on', b.dataset.t === t); $('status').textContent = toolTip(t); if (hole) draw(); }
+const toolTip = t => { const d = TOOLS.find(x => x[0] === t); return d && d[2] === 'p' ? 'Click points, then double-click or press Enter to finish' : d && d[2] === 'e' ? 'Click to drop it' : t === 'route' ? 'Click to add a route point (it goes in the right place by height)' : t === 'tee' || t === 'pin' ? 'Click to place' : 'Drag points and shapes'; };
+$('tools').addEventListener('click', ev => { const t = ev.target.dataset.t; if (t) setTool(t); });
+const at = ev => { const r = cv.getBoundingClientRect(); return [r1((ev.clientX - r.left) / zoom), r1((ev.clientY - r.top) / zoom)]; };
+function hit(x, y) {
+  const near = (a, b, r) => (a[0] - x) * (a[0] - x) + (a[1] - y) * (a[1] - y) <= (r / zoom + 1.5) * (r / zoom + 1.5);
+  if (near(spec.pin, 0, 7)) return { k: 'pin' };
+  if (near(spec.tee, 0, 7)) return { k: 'tee' };
+  for (let i = spec.route.length - 1; i >= 0; i--) if (near(spec.route[i], 0, 6)) return { k: 'route', i };
+  if (sel && sel.k === 'shape') { const sh = spec.shapes[sel.i], pts = sh && (sh.p || sh.l); if (pts) for (let j = 0; j < pts.length; j++) if (near(pts[j], 0, 6)) return { k: 'shape', i: sel.i, v: j }; }
+  for (let i = spec.shapes.length - 1; i >= 0; i--) { const S = FL.shapeSD(spec.shapes[i]); if (S.f(x, y) <= 0.5) return { k: 'shape', i }; }
+  for (let i = spec.greens.length - 1; i >= 0; i--) if (FL.shapeSD({ e: spec.greens[i] }).f(x, y) <= 0.5) return { k: 'green', i };
+  return null;
+}
+function moveSel(dx, dy, v) {
+  const mv = q => { q[0] = r1(q[0] + dx); q[1] = r1(q[1] + dy); };
+  if (sel.k === 'pin' || sel.k === 'tee') { mv(spec[sel.k]); if (sel.k === 'tee') { spec.route[0][0] = spec.tee[0]; spec.route[0][1] = spec.tee[1]; } }
+  else if (sel.k === 'route') { mv(spec.route[sel.i]); if (sel.i === 0) { spec.tee[0] = spec.route[0][0]; spec.tee[1] = spec.route[0][1]; } }
+  else if (sel.k === 'green') mv(spec.greens[sel.i]);
+  else { const sh = spec.shapes[sel.i]; if (sh.e) mv(sh.e); else { const pts = sh.p || sh.l; if (v != null) mv(pts[v]); else pts.forEach(mv); } }
+}
+cv.addEventListener('pointerdown', ev => {
+  const [x, y] = at(ev); cv.setPointerCapture(ev.pointerId);
+  const def = TOOLS.find(t => t[0] === tool);
+  if (tool === 'select') { sel = hit(x, y); if (sel) { snap(); drag = { x, y, v: sel.v, moved: false }; } fillSel(); draw(); return; }
+  snap();
+  if (tool === 'tee' || tool === 'pin') { spec[tool] = [x, y]; if (tool === 'tee') { spec.route[0][0] = x; spec.route[0][1] = y; } sel = { k: tool }; }
+  else if (tool === 'route') {
+    let i = 1; while (i < spec.route.length && spec.route[i][1] > y) i++;
+    const prev = spec.route[i - 1]; spec.route.splice(i, 0, [x, y, prev[2] || 15, prev[3] || 26]); sel = { k: 'route', i };
+  } else if (def[2] === 'e') {
+    const [rx, ry] = DEF_E[tool];
+    if (tool === 'green') { spec.greens.push([x, y, rx, ry, 0]); sel = { k: 'green', i: spec.greens.length - 1 }; }
+    else { spec.shapes.push({ t: TYPE_OF[tool], e: [x, y, rx, ry, 0] }); sel = { k: 'shape', i: spec.shapes.length - 1 }; }
+  } else if (def[2] === 'p') { undo.pop(); if (!drawing) drawing = { t: TYPE_OF[tool], pts: [] }; drawing.pts.push([x, y]); draw(); return; }
+  rebuild(); fillSel();
+});
+cv.addEventListener('pointermove', ev => {
+  const [x, y] = at(ev);
+  $('status').textContent = `x ${Math.round(x)}, y ${Math.round(y)} · ${Math.round(Math.sqrt((x - spec.tee[0]) ** 2 + (y - spec.tee[1]) ** 2))} yd from the tee · ${Math.round(Math.sqrt((x - spec.pin[0]) ** 2 + (y - spec.pin[1]) ** 2))} yd to the pin`;
+  if (!drag || !sel) return;
+  const dx = x - drag.x, dy = y - drag.y; if (!dx && !dy) return;
+  moveSel(dx, dy, drag.v); drag.x = x; drag.y = y; drag.moved = true;
+  rebuildSoon();
+});
+cv.addEventListener('pointerup', () => { if (drag) { if (!drag.moved) undo.pop(); drag = null; rebuild(); fillSel(); } });
+cv.addEventListener('dblclick', () => finishPoly());
+let soon = 0; function rebuildSoon() { if (soon) return; soon = requestAnimationFrame(() => { soon = 0; rebuild(); }); }
+function finishPoly() {
+  if (!drawing) return;
+  const pts = drawing.pts.filter((q, i, a) => !i || q[0] !== a[i - 1][0] || q[1] !== a[i - 1][1]);
+  if (pts.length >= 3) { snap(); spec.shapes.push({ t: drawing.t, p: pts }); sel = { k: 'shape', i: spec.shapes.length - 1 }; }
+  drawing = null; rebuild(); fillSel();
+}
+addEventListener('keydown', ev => {
+  if (ev.target.closest('input,select,textarea')) return;
+  if (ev.key === 'Enter') finishPoly();
+  else if (ev.key === 'Escape') { drawing = null; sel = null; fillSel(); draw(); }
+  else if ((ev.key === 'Delete' || ev.key === 'Backspace') && sel) { ev.preventDefault(); const b = document.querySelector(sel.k === 'route' ? '[data-a=rdel]' : '[data-a=del]'); if (b) b.click(); }
+  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') { ev.preventDefault(); $('undo').click(); }
+});
+$('undo').addEventListener('click', () => { const s = undo.pop(); if (!s) return; spec = store.holes[cur] = JSON.parse(s); sel = null; drawing = null; rebuild(); fillHole(); fillSel(); });
+$('zoom').addEventListener('change', ev => { zoom = Number(ev.target.value); draw(); });
+$('bots').addEventListener('click', () => { $('botres').textContent = 'Playing…'; setTimeout(testBots, 30); });
+
+// ---------- holes, templates, play, import and export ----------
+function pick(i) { cur = Math.max(0, Math.min(store.holes.length - 1, i)); spec = store.holes[cur]; sel = null; drawing = null; undo = []; rebuild(); fillHole(); fillSel(); $('view').scrollTop = 0; }
+$('holes').addEventListener('click', ev => { const b = ev.target.closest('[data-h]'); if (b) pick(Number(b.dataset.h)); });
+$('new').addEventListener('click', () => { store.holes.push(newSpec(Number($('f-par').value) || 4)); pick(store.holes.length - 1); });
+$('dup').addEventListener('click', () => { const c = JSON.parse(JSON.stringify(spec)); c.id = uid(); c.name = (c.name || 'Hole') + ' copy'; store.holes.splice(cur + 1, 0, c); pick(cur + 1); });
+$('del').addEventListener('click', () => { if (!confirmDel()) return; store.holes.splice(cur, 1); if (!store.holes.length) store.holes.push(newSpec(4)); pick(Math.min(cur, store.holes.length - 1)); });
+let delArmed = 0; function confirmDel() { if (Date.now() - delArmed < 3000) { delArmed = 0; return true; } delArmed = Date.now(); $('del').textContent = 'Press again to delete'; setTimeout(() => { $('del').textContent = 'Delete'; }, 3000); return false; }
+$('tpl').innerHTML = '<option value="">Choose…</option>' + Object.values(FL.COURSES).filter(c => c.id !== 'my').map(c => c.holes.map((h, i) => `<option value="${esc(c.id)}:${i}">${esc(c.name)} ${i + 1}: ${esc(h.name || '')} (par ${h.par})</option>`).join('')).join('');
+$('tpl').addEventListener('change', ev => {
+  const v = ev.target.value; if (!v) return; const [cid, i] = v.split(':');
+  const c = JSON.parse(JSON.stringify(FL.COURSES[cid].holes[Number(i)])); c.id = uid(); c.name = c.name + ' (my version)';
+  store.holes.push(c); pick(store.holes.length - 1); ev.target.value = '';
+});
+const playUrl = q => 'index.html?play=my' + q;
+$('play').addEventListener('click', () => { persist(); window.open(playUrl('&hole=' + (cur + 1)), 'fl-play'); });
+$('playall').addEventListener('click', () => { persist(); window.open(playUrl(''), 'fl-play'); });
+$('exp').addEventListener('click', () => { $('io').value = JSON.stringify(spec); $('io').select(); copy(); });
+$('expall').addEventListener('click', () => { $('io').value = JSON.stringify({ id: 'mine', name: store.name || 'My holes', about: '', holes: store.holes }, null, 1); $('io').select(); copy(); });
+function copy() { try { navigator.clipboard.writeText($('io').value).then(() => { $('status').textContent = 'Copied'; }, () => {}); } catch (e) {} }
+$('imp').addEventListener('click', () => {
+  let j; try { j = JSON.parse($('io').value); } catch (e) { $('status').textContent = 'That is not valid JSON: ' + e.message; return; }
+  const list = Array.isArray(j.holes) ? j.holes : [j];
+  const okHole = h => h && Array.isArray(h.size) && Array.isArray(h.tee) && Array.isArray(h.pin) && h.par;
+  const good = list.filter(okHole); if (!good.length) { $('status').textContent = 'No holes found in that JSON.'; return; }
+  for (const h of good) { h.id = h.id || uid(); h.route = h.route || []; if (h.route.length < 2) h.route = [[h.tee[0], h.tee[1], 0, 22], [h.pin[0], h.pin[1], 0, 22]]; h.wind = h.wind || [0, 0]; h.slope = h.slope || [0, 0.3]; store.holes.push(h); }
+  pick(store.holes.length - 1); $('status').textContent = 'Imported ' + good.length + ' hole' + (good.length > 1 ? 's' : '');
+});
+
+rebuild(); setTool('select'); fillHole(); fillSel();
+window.__ED = { get spec() { return spec; }, get hole() { return hole; }, setTool, pick, testBots };
+}
+</script>
+</body>
+</html>

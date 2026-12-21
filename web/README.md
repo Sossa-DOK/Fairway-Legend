@@ -17,6 +17,10 @@ It is one HTML page with no dependencies.
 | `src/portal.js` | Optional CrazyGames SDK hooks (gameplay start/stop, happytime). Does nothing unless the portal flag is set. |
 | `src/build.py` | Builds `index.html` from the files above. `--portal crazygames` writes `crazygames/index.html` instead, with the SDK script tag. `--server https://api.your-site` makes that server the default for a build on your own site. |
 | `tools/make-digits.py` | Rebuilds the embedded "FL Digits" font (clear 0-9 in front of Pixelify Sans) inside `src/shell.html`. |
+| `src/courses/*.json` | Hand-built courses (Tidewater Links, 18 holes). One JSON file per course. |
+| `src/courses.js` | Loads the course files (the build inlines them; Node reads the folder). |
+| `src/editor.html` | The hole editor page. The build writes `editor.html` next to `index.html`. |
+| `tools/course-check.js` | Checks a course: lengths, warnings, bot averages, and a fingerprint. `--png file.png` draws every hole. |
 | `index.html` | The built game. Open it in a browser. |
 | `tools/verify-replay.js` | Re-simulates a round from its replay data, as a server would. |
 | `tools/check-determinism.js` | Prints a fingerprint of holes, bot fields and shots. Compare it across machines. |
@@ -128,6 +132,24 @@ version, and `verify-replay.js` refuses a mismatch.
 - A bot plays every hole 160 times. If its average is outside par −0.3 to par +1.4, the hole is
   re-rolled with a `-1`, `-2` … suffix. The same bot rounds make up the score spread
   until real players exist.
+
+## Courses and the hole editor
+
+- **Courses** (home menu) plays a hand-built course: all 18, the front or back nine, or one hole.
+  Progress is saved after every hole (`courseRun` in `fld.v1`), best scores in `courseBest`.
+  Links: `index.html?course=tidewater` starts the 18, `&hole=7` starts one hole.
+- Course holes are named `c:<course>:<index>` and go through the same `getHole`, physics and replay as the daily
+  holes. Nothing about the daily holes or the physics changed (still web-5, same determinism fingerprint).
+- A hole is plain JSON: size, tee, pin, wind, green slope, a **route** (centre line from tee to green with a fairway
+  and rough width at each point), one or more green ovals, and **shapes** painted in order (bunkers, water, trees,
+  rough, fairway, out of bounds) as ovals, polygons or lines. The full format is described above `buildHole` in `core.js`.
+- **The hole editor** (`editor.html`, also linked from Courses) draws holes with the mouse, shows yardages, warns about
+  problems, tests a hole against 160 bots, and plays it straight away. Holes are kept in the browser
+  (`fl.myholes.v1`) and show up in the game as the course "My holes".
+- To add holes for everyone: Export in the editor, paste into a course file in `src/courses/` (or a new file with
+  `id`, `name`, `about`, `holes`), run `node web/tools/course-check.js <id>`, then build.
+- Rules for a hole: the route's points must go up the screen (the bot, aim helper and flyover read the centre line by
+  height); the pin must be on the green. Bot averages within par −0.3 to par +1.4 match the daily holes.
 
 ## Not built yet
 
