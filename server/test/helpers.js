@@ -26,14 +26,16 @@ function botShot(h, st, r) {
     for (let i = 0; i < 6; i++) { const tx = h.centerX(ty), ddx = tx - st.x, ddy = ty - st.y; if (Math.sqrt(ddx * ddx + ddy * ddy) > reach) ty += 8; }
     a = FL.iatan2(h.centerX(ty) - st.x, ty - st.y);
   }
-  return { c, a: FL.wrapA(a + Math.round(noise() * 3)), p: Math.max(5, Math.min(104, Math.round(p + noise() * 4))), e: Math.round(noise() * 25) };
+  // some shots shaped or spun, so replays carry the striking point (sx, sy)
+  const sx = Math.round(noise() * 2), sy = Math.round(noise() * 2);
+  return { c, a: FL.wrapA(a + Math.round(noise() * 3)), p: Math.max(5, Math.min(104, Math.round(p + noise() * 4))), e: Math.round(noise() * 25), sx, sy };
 }
 
 // Plays hole (n, slot) and returns { shots, strokes, holed }.
 function playHole(n, slot, seed = 1) {
   const h = FL.getHole(n, slot), st = FL.newRound(h), r = FL.rng(seed);
   while (!st.done) FL.applyShot(h, st, botShot(h, st, r), false);
-  return { slot, n, shots: st.shots.map(s => ({ c: s.c, a: s.a, p: s.p, e: s.e || 0 })), strokes: st.strokes, holed: st.holed };
+  return { slot, n, shots: st.shots.map(s => Object.assign({ c: s.c, a: s.a, p: s.p, e: s.e || 0 }, s.sx ? { sx: s.sx } : {}, s.sy ? { sy: s.sy } : {})), strokes: st.strokes, holed: st.holed };
 }
 // A hole given up on: ten tiny putts from the tee. Scores X (11).
 function giveUp(n, slot) { return { slot, n, shots: Array.from({ length: 10 }, () => ({ c: FL.PUTTER, a: 0, p: 0, e: 0 })) }; }
@@ -52,7 +54,10 @@ const noonOf = n => days.LAUNCH_UTC + (n - 1) * days.DAY_MS + days.DAY_MS / 2;
 
 async function startServer(opts = {}) {
   let nowMs = opts.nowMs ?? noonOf(10);
-  const app = createApp({ ...opts, now: () => nowMs });
+  // Emails land here instead of being sent; lastMail(to) gives { code, token } from the newest one.
+  const mail = [];
+  const mailer = { kind: 'test', async send(m) { mail.push(m); } };
+  const app = createApp({ mailer, ...opts, now: () => nowMs });
   const server = http.createServer((q, s) => app.handle(q, s));
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -64,7 +69,13 @@ async function startServer(opts = {}) {
   }
   async function player(name) { return (await call('POST', '/v1/players', { name })).body; }
   return {
-    call, player, base,
+    call, player, base, mail, app,
+    lastMail(to) {
+      const m = [...mail].reverse().find(x => x.to === to);
+      if (!m) return null;
+      return { ...m, code: (/code is (\d{6})/.exec(m.text) || [])[1], token: (/login=([\w-]+)/.exec(m.text) || [])[1] };
+    },
+    now: () => nowMs,
     setNow: ms => { nowMs = ms; },
     close: () => new Promise(r => server.close(() => { app.close(); r(); })),
   };

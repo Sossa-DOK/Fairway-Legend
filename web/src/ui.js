@@ -3,6 +3,7 @@ const { T, CLUBS, PUTTER, CARRY, TOTAL, PUTT, LIE_NAME } = FL;
 const $ = id => document.getElementById(id);
 const cv = $('cv'), cx = cv.getContext('2d');
 const mv = $('meter'), mx = mv.getContext('2d');
+const sv = $('spin'), sxg = sv.getContext('2d'); // striking-point ball
 const SW = 320, SH = 224, PX = 2;
 const osReduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let reduced = osReduced; // set from Settings below; defaults to the system setting
@@ -27,7 +28,7 @@ function applyA11y() {
 }
 applyA11y();
 // timing assist: a slower meter and a wider snap window, in practice rounds only (never ranked or Back 18)
-const assistOn = () => !!(S.assist && G && G.kind === 'practice' && !G.ranked);
+const assistOn = () => !!(S.assist && G && (G.kind === 'practice' || G.kind === 'course') && !G.ranked);
 const applyAudio = () => AU.setVolumes(S.muted ? { sfx: 0, music: 0, amb: 0 } : { sfx: S.sfx, music: S.music, amb: S.amb });
 applyAudio();
 const buzz = ms => { if (S.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) {} };
@@ -35,17 +36,24 @@ const buzz = ms => { if (S.haptics && navigator.vibrate) try { navigator.vibrate
 // ---------- optional online play (server/API.md) ----------
 // Off unless a server URL is set: ?server=https://… in the page address, or Settings.
 // With no server, or when it can't be reached, everything works offline as before.
-const NET = { on: false, status: 'Offline (no server set)', board: {}, week: null, health: null };
+const NET = { on: false, status: 'Offline (no server set)', board: {}, week: null, health: null, pro: false };
+// Pro: one switch for the Back 18, the extra 12 hours and the character creator. The server decides
+// (proRequired and the player's pro flag). Offline, or when the server doesn't require it, Pro is free
+// while in testing. ?pro=0 or ?pro=1 previews locked or unlocked for this page load only.
+const PRO_TEST = new URLSearchParams(location.search).get('pro');
+const hasPro = () => PRO_TEST === '0' ? false : PRO_TEST === '1' ? true : !(NET.on && NET.health && NET.health.proRequired && !NET.pro);
+const syncPro = () => LOOKS.setPro(hasPro());
+syncPro();
 {
   const q = new URLSearchParams(location.search).get('server');
   if (q !== null) { S.server = q.trim().replace(/\/+$/, ''); persist(); }
-  if (!S.server) S.server = '';
+  if (S.server == null) S.server = window.FL_SERVER || ''; // a build for your own site can set a default (build.py --server URL)
 }
 save.net = save.net || {};
 async function api(method, path, body) {
   const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 7000);
   try {
-    const headers = { 'Content-Type': 'application/json', 'X-FL-TZ': String(-new Date().getTimezoneOffset()) };
+    const headers = { 'Content-Type': 'application/json', 'X-FL-TZ': String(-new Date().getTimezoneOffset()), ...ACC.headers() };
     if (save.net.token) headers.Authorization = 'Bearer ' + save.net.token;
     const r = await fetch(S.server + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: ctrl.signal });
     const j = await r.json().catch(() => ({}));
@@ -53,20 +61,26 @@ async function api(method, path, body) {
     return j;
   } finally { clearTimeout(tm); }
 }
+// accounts: sign-in screens live in account.js
+const ACC = makeAccount({ api, save, persist, S, NET, $, esc: s => esc(s), toast: (m, ms) => toast(m, ms), AU, showOverlay: (h, n) => showOverlay(h, n), screen: () => screen, settingsScreen: () => settingsScreen(), netInit: () => netInit(),
+  onAccount: a => { NET.pro = !!(a && a.features && a.features.includes('character_creator')); syncPro(); } });
 async function netInit() {
-  NET.on = false; NET.board = {}; NET.week = null;
+  NET.on = false; NET.board = {}; NET.week = null; NET.pro = false;
   if (!S.server) { NET.status = 'Offline (no server set)'; return; }
   NET.status = 'Connecting…';
   try {
     NET.health = await api('GET', '/v1/health');
     if (NET.health.physics !== FL.PHYS_VERSION) { NET.status = `Offline: the server runs physics ${NET.health.physics}, this game ${FL.PHYS_VERSION}`; return; }
     if (save.net.server !== S.server) save.net = { server: S.server }; // a token only works on the server that made it
+    await ACC.linkLogin(); // opened from a sign-in email
     if (!save.net.token) {
       const nm = (save.name || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
       const p = await api('POST', '/v1/players', nm ? { name: nm } : {});
       Object.assign(save.net, { playerId: p.playerId, token: p.token, name: p.name }); persist();
     }
+    try { NET.pro = !!(await api('GET', '/v1/players/me')).pro; } catch (e) {}
     NET.on = true; NET.status = 'Online as ' + (save.net.name || 'Golfer');
+    ACC.refresh();
   } catch (e) {
     if (e.status === 401) { save.net = { server: S.server }; persist(); }
     NET.status = 'Offline: ' + (e.name === 'AbortError' ? 'the server did not answer' : e.message || 'cannot reach the server');
@@ -147,7 +161,8 @@ function boardHtml(n) {
 let TODAY = FL.holeNumberFor(new Date());
 let G = null; // { n, ranked, h, st, art }
 let mode = 'home';
-let aim = 0, club = 0, anim = null, follow = 0, hold = 0;
+let aim = 0, club = 0, anim = null, hold = 0;
+let strike = { x: 0, y: 0 }; // striking point on the ball, -3..3 each way (x: - draw, + fade; y: - backspin, + topspin)
 let meter = { phase: 'idle', p: 0, power: 0, t0: 0 };
 let putt = { range: 10 };
 let view = null, intro = null, introEnd = 0;
@@ -157,7 +172,7 @@ let toastTimer = 0;
 const PAL = {
   [T.TREES]: ['#24502c', '#1f4826'], [T.ROUGH]: ['#3f7b30', '#3a722c'], [T.FAIR]: ['#62ad41', '#58a23a'],
   [T.GREEN]: ['#86d35e', '#7fcb58'], [T.SAND]: ['#ecd9a0', '#dfc98a'], [T.WATER]: ['#3b7fd6', '#3575c9'],
-  [T.TEE]: ['#6cb84a', '#66b045'], [T.FRINGE]: ['#6fbd4b', '#69b546'],
+  [T.TEE]: ['#6cb84a', '#66b045'], [T.FRINGE]: ['#6fbd4b', '#69b546'], [T.OB]: ['#9a8f74', '#8f8468'],
 };
 const hex = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 const PALRGB = {}; for (const k in PAL) PALRGB[k] = PAL[k].map(hex);
@@ -265,7 +280,8 @@ function hud() {
   const ht = holeTitle(), cut = ht.lastIndexOf(' · ');
   $('h-hole').innerHTML = cut > 0 ? `<span class="hd">${esc(ht.slice(0, cut))} · </span>${esc(ht.slice(cut + 3))}` : esc(ht);
   $('h-stroke').textContent = st.done ? 'Done' : 'Shot ' + (st.strokes + 1);
-  $('h-mode').textContent = G.ranked ? 'Ranked' : assistOn() ? 'Practice · Assist' : 'Practice';
+  const md = G.kind === 'course' ? 'Course' : G.kind === 'back18' ? 'Back 18' : 'Practice';
+  $('h-mode').textContent = G.ranked ? 'Ranked' : assistOn() ? md + ' · Assist' : md;
   $('h-mode').className = G.ranked ? 'tag rk' : 'tag';
   $('i-lie').textContent = LIE_NAME[st.lie];
   $('i-dist').textContent = onGreen ? yd(distTo(st, h)) + ' · ' + readBreak() : yd(distTo(st, h)) + ' to the pin';
@@ -289,8 +305,9 @@ function setupShot() {
   pickPuttRange();
   aim = G.escape ? G.escape.a : defaultAim();
   meter = { phase: 'idle', p: 0, power: 0, t0: 0 };
-  follow = 0; hudKey = '';
-  hud(); drawMeter();
+  strike = { x: 0, y: 0 };
+  hudKey = '';
+  hud(); drawMeter(); drawSpin();
 }
 function pickPuttRange() {
   const d = puttLen(G.st, G.h, distTo(G.st, G.h));
@@ -363,6 +380,7 @@ function holeTitle() {
   if (!G) return '';
   if (G.warmup) return 'Warm-up hole';
   if (G.kind === 'back18') return 'Back 18 · Hole ' + (G.idx + 1);
+  if (G.kind === 'course') return G.course.name + ' · Hole ' + courseNo(G.idx) + (G.h && G.h.name ? ' · ' + G.h.name : '');
   const n = G.list[0].n;
   const pre = G.ranked ? dayLabel(n) : n === TODAY - 1 ? 'Yesterday' : 'Practice ' + (n >= 1 ? '#' + n : dateLabel(n));
   return pre + ' · Hole ' + (G.idx + 1) + ' of 2';
@@ -390,6 +408,13 @@ function startRound(kind, list, ranked, extra) {
       G.idx = G.cards.length;
     } else { save.ticket = { n, v: FL.PHYS_VERSION, holes: [], at: Date.now() }; persist(); } // the ticket is used up at the tee
   }
+  if (G.resumeCards) {
+    for (let i = 0; i < G.resumeCards.length && i < list.length; i++) {
+      const st = FL.replayRound(list[i].n, G.resumeCards[i].shots || [], list[i].slot);
+      G.cards.push(cardOf(FL.getHole(list[i].n, list[i].slot), st));
+    }
+    G.idx = G.cards.length; delete G.resumeCards;
+  }
   hideOverlay();
   if (G.idx >= list.length) return finishRound();
   loadHole(G.idx);
@@ -405,25 +430,32 @@ function loadHole(i) {
   if (st.done) return finishHole();
   setupShot();
   intro = reduced || !S.fly || G.warmup || st.strokes > 0 ? null : { t: 0 };
-  if (!intro) banner = { text: G.warmup ? 'WARM-UP' : 'HOLE ' + (i + 1), sub: 'PAR ' + h.par + ' · ' + h.len + ' YDS', t: performance.now(), ms: 1600 };
+  if (!intro) banner = { text: G.warmup ? 'WARM-UP' : 'HOLE ' + holeNo(i), sub: holeSub(h), t: performance.now(), ms: 1600 };
 }
 function cardOf(h, st) { return { n: h.n, slot: h.slot, par: h.par, s: st.strokes, holed: st.holed, pen: st.pen, hd: Math.round(st.holedDist * 10) / 10, ends: st.ends.slice(), shots: st.shots.slice() }; }
+const LIE_SND = { [T.TEE]: 'tee', [T.ROUGH]: 'rough', [T.TREES]: 'rough', [T.SAND]: 'sand' };
 function takeShot(power, e) {
   const shot = { c: club, a: FL.wrapA(aim), p: power, e };
+  if (club !== PUTTER) { if (strike.x) shot.sx = strike.x; if (strike.y) shot.sy = strike.y; }
   const { h, st } = G;
   const from = { x: st.x, y: st.y, lie: st.lie };
   const shotView = addressView(st.x, st.y, aim, club === PUTTER);
   const res = FL.applyShot(h, st, shot, true);
   if (G.ranked) { save.ticket.holes[G.idx] = st.shots.slice(); persist(); netProgress(); }
-  if (club === PUTTER) AU.play('putt'); else AU.play('hit', { q: Math.abs(e) / 100, wood: club <= 1 });
-  buzz(club === PUTTER ? 15 : 35);
   mode = 'anim';
-  anim = { res, i: 0, speed: club === PUTTER ? 1 : 2, from, view: shotView, trail: [], putt: club === PUTTER, aim, lastZ: 0, rustled: false };
-  follow = 0.001; hold = 0;
+  // the golfer swings first; the ball (already worked out above) leaves at impact. amt: how far he takes it back
+  const isPutt = club === PUTTER, amt = isPutt ? Math.min(1.1, power / 1000) : 0.3 + 0.7 * Math.min(1.1, power / 100);
+  const T = swingTimes(amt, isPutt);
+  const sw = { t: 0, amt, T, imp: T.back + T.top + T.down, hit: false, q: Math.abs(e) / 100, wood: club <= 1 };
+  // the strike sound follows the club, the lie, how far off the timing was (with the overswing pull) and the striking point
+  const cue = isPutt ? { p: power } : { c: club, q: Math.abs(FL.strikeError({ p: power, e })) / 100, sx: shot.sx || 0, sy: shot.sy || 0, p: power, lie: LIE_SND[from.lie] || 'fair' };
+  anim = { res, i: 0, speed: isPutt ? 1 : 2, from, view: shotView, trail: [], putt: isPutt, aim, lastZ: 0, rustled: false, sw, wood: club <= 1, cue };
+  hold = 0;
   drawMeter();
 }
 function endAnim() {
-  const { res } = anim, wasPutt = anim.putt; anim = null;
+  const { res } = anim, wasPutt = anim.putt, fromD = distTo(anim.from, G.h); anim = null;
+  AU.roll(0);
   const { h, st } = G;
   const d = distTo(st, h);
   const now = performance.now();
@@ -438,7 +470,7 @@ function endAnim() {
   }
   else if (res.out === 'water') { toast('Splash. One-stroke penalty, dropped by the water.', 2600); AU.play('groan', null, 0.1); banner = { text: 'WATER HAZARD', sub: '+1 STROKE', t: now, ms: 1500 }; }
   else if (res.out === 'ob') { toast('Out of bounds. Stroke and distance.', 2600); AU.play('groan'); banner = { text: 'OUT OF BOUNDS', sub: '+1 STROKE', t: now, ms: 1500 }; }
-  else if (res.lie === T.GREEN) toast('On the green, ' + yd(d) + ' to go');
+  else if (res.lie === T.GREEN) { toast('On the green, ' + yd(d) + ' to go'); if (wasPutt && d < 0.7 && fromD > 2.5) AU.play('ooh', null, 0.05); }
   else toast(LIE_NAME[res.lie] + ', ' + yd(d) + ' to go');
   if (!wasPutt && res.out === 'stop' && res.lie === T.SAND) banner = { text: 'BUNKER', t: now, ms: 1100 };
   if (!st.done && !wasPutt && res.out === 'stop' && res.lie === T.GREEN) banner = { text: 'ON THE GREEN', t: now, ms: 1200 };
@@ -449,6 +481,7 @@ function endAnim() {
 }
 function finishHole() {
   G.cards[G.idx] = cardOf(G.h, G.st);
+  if (G.kind === 'course') saveCourseRun();
   if (G.idx < G.list.length - 1) return showBetween();
   finishRound();
 }
@@ -464,6 +497,7 @@ function finishRound() {
     showResult(n);
     netSubmit(n, tid);
   } else if (G.kind === 'back18') showBack18End(tot, par);
+  else if (G.kind === 'course') showCourseEnd(tot, par);
   else showPracticeEnd(tot, par);
 }
 
@@ -512,14 +546,15 @@ function spreadRows(f, par, mine) {
 }
 function scoreCls(c) { if (!c) return ''; const d = c.s - c.par; return !c.holed ? 'x' : d <= -2 ? 'eg' : d === -1 ? 'bd' : d === 0 ? '' : d === 1 ? 'bg' : 'db'; }
 // a golf scorecard, in rows of nine
-function scorecard(list, cards, other) {
+function scorecard(list, cards, other, first) {
+  first = first || 0;
   const rows = [];
   for (let s = 0; s < list.length; s += 9) {
     const part = list.slice(s, s + 9), cs = part.map((_, i) => cards[s + i]);
     const pTot = part.reduce((a, l) => a + FL.getHole(l.n, l.slot).par, 0);
     const sTot = cs.every(Boolean) ? cs.reduce((a, c) => a + c.s, 0) : '';
     const oTot = other ? part.reduce((a, _, i) => a + (other[s + i] || 0), 0) : '';
-    rows.push(`<table class="sc"><tr><th>Hole</th>${part.map((_, i) => `<th>${s + i + 1}</th>`).join('')}<th>${list.length > 9 ? (s ? 'In' : 'Out') : 'Tot'}</th></tr>
+    rows.push(`<table class="sc"><tr><th>Hole</th>${part.map((_, i) => `<th>${first + s + i + 1}</th>`).join('')}<th>${list.length > 9 ? (s ? 'In' : 'Out') : 'Tot'}</th></tr>
       <tr><td>Par</td>${part.map(l => `<td>${FL.getHole(l.n, l.slot).par}</td>`).join('')}<td>${pTot}</td></tr>
       <tr class="me"><td>You</td>${cs.map(c => `<td class="${scoreCls(c)}"${c ? ` aria-label="${c.holed ? c.s + ', ' + scoreName(c.s, c.par, true) : 'picked up'}"` : ''}><span>${c ? (c.holed ? c.s : 'X') : ''}</span></td>`).join('')}<td>${sTot}</td></tr>
       ${other ? `<tr><td>${esc(G.challenge.name)}</td>${part.map((_, i) => `<td>${other[s + i] || ''}</td>`).join('')}<td>${oTot || ''}</td></tr>` : ''}</table>`);
@@ -544,7 +579,8 @@ function showOverlay(html, name) {
   const fresh = (name || '') !== screen || $('ov').hidden;
   screen = name || '';
   $('ov').innerHTML = html; $('ov').hidden = false;
-  if (fresh) { const o = $('ov'); o.classList.remove('enter'); void o.offsetWidth; o.classList.add('enter'); } // a new screen slides in; a refresh of the same one doesn't placeOverlay(); $('ov').scrollTop = 0;
+  if (fresh) { const o = $('ov'); o.classList.remove('enter'); void o.offsetWidth; o.classList.add('enter'); } // a new screen slides in; a refresh of the same one doesn't
+  placeOverlay(); if (fresh) $('ov').scrollTop = 0;
   document.body.dataset.screen = screen;
   if (!paused) { $('h-hole').textContent = 'Fairway Legend Daily'; $('h-stroke').textContent = ''; $('h-mode').hidden = true; }
   $('h-menu').hidden = screen === 'title' || screen === 'home';
@@ -581,6 +617,7 @@ function titleScreen() {
     </div>`, 'title');
 }
 function home() {
+  syncPro();
   TODAY = FL.holeNumberFor(new Date());
   mode = 'home'; menuMode();
   const h1 = FL.getHole(TODAY, 1), h2 = FL.getHole(TODAY, 2);
@@ -600,13 +637,16 @@ function home() {
       <div class="week" aria-label="This week">${wk.days.map((d, i) => `<span class="${d.today ? 'on' : ''}" style="--h:${6 + i * 3}px"><i></i>${DAYS[i]}<b>${d.r ? vp(d.r.s - d.r.par) : d.future ? '' : '–'}</b></span>`).join('')}</div>
       <nav class="menu">
         <button data-act="practice">Practice<small>Yesterday and the archive</small></button>
+        <button data-act="courses">Courses<small>${esc(courseList()[0] ? courseList()[0].name : 'Full 18 holes')}, and your own holes</small></button>
         <button data-act="b18s"><span>The Back 18<span class="pro">Pro</span></span><small>18 holes, challenge a friend</small></button>
         <button data-act="stats">Stats<small>Streaks and history</small></button>
         <button data-act="help">How to play<small>Swing, putting, scoring</small></button>
-        <button class="wide" data-act="settings">Settings<small>Sound, music, controls</small></button>
+        <button data-act="golfer" class="gbtn"><span>Golfer<small>${esc(LOOKS.cur().name)}</small></span><canvas class="gico" width="42" height="60" data-gid="cur" data-scene="0" aria-hidden="true"></canvas></button>
+        <button data-act="settings">Settings<small>Sound, music, controls</small></button>
       </nav>
       ${r ? '' : `<p class="note">Next day in <span class="cd">${countdown()}</span></p>`}
     </div>`, 'home');
+  paintGolfers();
 }
 let archiveDay = null;
 function practiceScreen() {
@@ -647,6 +687,183 @@ function back18Screen() {
       <p class="note" id="code-msg" role="status"></p>
     </div>`, 'b18');
 }
+
+// ---------- courses: hand-built 18-hole courses (src/courses/*.json) and holes made in the editor ----------
+// A course round is a list of { n: 'c:<course id>:<index>', slot: 1, i: index }. Course rounds are never ranked.
+// Holes made in editor.html are kept in this browser under fl.myholes.v1 and show up as the course "My holes".
+const EDITOR_URL = 'editor.html';
+const MY_KEY = 'fl.myholes.v1';
+function loadMyHoles() {
+  try {
+    const m = JSON.parse(localStorage.getItem(MY_KEY));
+    if (m && Array.isArray(m.holes) && m.holes.length) FL.addCourse({ id: 'my', name: m.name || 'My holes', about: 'Holes you made in the hole editor.', holes: m.holes, mine: true });
+    else delete FL.COURSES.my;
+  } catch (e) {}
+}
+loadMyHoles();
+const courseList = () => Object.values(FL.COURSES).sort((a, b) => (a.mine ? 1 : 0) - (b.mine ? 1 : 0));
+let courseSel = null, courseHoleSel = 0, courseArt = null;
+const courseNo = idx => G.list[idx].i + 1;
+const holeNo = idx => G && G.kind === 'course' ? courseNo(idx) : idx + 1;
+const holeSub = h => (h.name ? h.name.toUpperCase() + ' · ' : '') + 'PAR ' + h.par + ' · ' + h.len + ' YDS';
+const courseHoles = (id, from, count) => { const l = []; for (let i = from; i < from + count; i++) l.push({ n: FL.courseKey(id, i), slot: 1, i }); return l; };
+function startCourse(id, from, count) {
+  const c = FL.COURSES[id]; if (!c) return coursesScreen();
+  from = Math.max(0, Math.min(from, c.holes.length - 1)); count = Math.max(1, Math.min(count, c.holes.length - from));
+  save.courseRun = null; persist();
+  startRound('course', courseHoles(id, from, count), false, { course: { id, name: c.name } });
+}
+// progress is kept after every hole, with the shots, so an 18-hole round can be finished another day
+function saveCourseRun() {
+  save.courseRun = { id: G.course.id, from: G.list[0].i, count: G.list.length, v: FL.PHYS_VERSION, cards: G.cards.map(c => ({ s: c.s, holed: c.holed, pen: c.pen, shots: c.shots })) };
+  if (G.cards.length >= G.list.length) save.courseRun = null;
+  persist();
+}
+function resumeCourse() {
+  const r = save.courseRun, c = r && FL.COURSES[r.id]; if (!c) { save.courseRun = null; persist(); return coursesScreen(); }
+  const list = courseHoles(r.id, r.from, r.count);
+  G = null;
+  startRound('course', list, false, { course: { id: r.id, name: c.name }, resumeCards: r.cards });
+}
+function courseBest(id, from, count) { const b = save.courseBest && save.courseBest[id + ':' + from + ':' + count]; return b == null ? null : b; }
+function coursesScreen() {
+  mode = 'home'; menuMode(); loadMyHoles();
+  const list = courseList();
+  if (!courseSel || !FL.COURSES[courseSel]) courseSel = list.length ? list[0].id : null;
+  const c = FL.COURSES[courseSel];
+  const r = save.courseRun, rc = r && FL.COURSES[r.id];
+  if (!c) return showOverlay(`<div class="card">${backBtn()}<h1>Courses</h1><p class="note">No courses yet.</p><button data-act="editor">Open the hole editor</button></div>`, 'courses');
+  const n = c.holes.length, hs = c.holes.map((_, i) => FL.getHole(FL.courseKey(c.id, i), 1));
+  courseHoleSel = Math.max(0, Math.min(n - 1, courseHoleSel));
+  const par = hs.reduce((a, h) => a + h.par, 0), yds = hs.reduce((a, h) => a + h.len, 0), sel = hs[courseHoleSel];
+  // the flyover behind the menu shows the hole picked below
+  if (!courseArt || courseArt.h !== sel) courseArt = { h: sel, art: renderGround(sel) };
+  G = { kind: 'course', course: { id: c.id, name: c.name }, list: [{ n: sel.n, slot: 1, i: courseHoleSel }], idx: 0, cards: [], h: sel, st: FL.newRound(sel), art: courseArt.art };
+  const best = courseBest(c.id, 0, n);
+  showOverlay(`
+    <div class="card">
+      ${backBtn()}
+      <h1>Courses</h1>
+      ${list.length > 1 ? `<div class="two">${list.map(k => `<button data-act="crs-pick" data-id="${esc(k.id)}" aria-pressed="${k.id === c.id}"${k.id === c.id ? ' class="on"' : ''}>${esc(k.name)}</button>`).join('')}</div>` : ''}
+      ${r && rc ? `<button class="big" data-act="crs-resume" autofocus>Carry on: ${esc(rc.name)}, hole ${r.from + r.cards.length + 1}</button>` : ''}
+      <h2>${esc(c.name)}</h2>
+      <p class="facts"><b>${n} hole${n === 1 ? '' : 's'} · par ${par}</b> · ${yds} yd${best != null ? ' · your best ' + best + ' (' + vp(best - par) + ')' : ''}</p>
+      ${c.about ? `<p class="note">${esc(c.about)}</p>` : ''}
+      ${n >= 18 ? `<button class="${r && rc ? '' : 'big'}" data-act="crs-18"${r && rc ? '' : ' autofocus'}>Play all 18</button>
+      <div class="two"><button data-act="crs-f9">Front nine</button><button data-act="crs-b9">Back nine</button></div>`
+      : n > 1 ? `<button class="big" data-act="crs-18">Play all ${n}</button>` : ''}
+      <h2>One hole</h2>
+      <div class="stepper">
+        <button data-act="crs-prev" aria-label="Previous hole" ${courseHoleSel <= 0 ? 'disabled' : ''}>◀</button>
+        <div><b>Hole ${courseHoleSel + 1}${sel.name ? ': ' + esc(sel.name) : ''}</b><small>Par ${sel.par} · ${sel.len} yd · wind ${sel.wind.mph ? sel.wind.mph + ' mph' : 'calm'}</small></div>
+        <button data-act="crs-next" aria-label="Next hole" ${courseHoleSel >= n - 1 ? 'disabled' : ''}>▶</button>
+      </div>
+      <button data-act="crs-one">Play this hole</button>
+      <p class="note">Course rounds don't count toward your daily stats or streak.</p>
+      <h2>Make your own</h2>
+      <p class="note">Draw holes in the hole editor, test them against the bots, then play them here as "My holes".</p>
+      <button data-act="editor">Open the hole editor</button>
+    </div>`, 'courses');
+}
+function showCourseEnd(tot, par) {
+  const k = G.course.id + ':' + G.list[0].i + ':' + G.list.length;
+  save.courseBest = save.courseBest || {};
+  const prev = save.courseBest[k], isBest = G.list.length > 1 && (prev == null || tot < prev);
+  if (isBest) save.courseBest[k] = tot;
+  save.courseRun = null; persist();
+  const span = G.list.length === 1 ? 'Hole ' + (G.list[0].i + 1) : G.list.length >= 18 ? '18 holes' : G.list[0].i === 0 ? 'Front nine' : G.list[0].i === 9 && G.list.length === 9 ? 'Back nine' : G.list.length + ' holes';
+  showOverlay(`
+    <div class="card result">
+      <p class="kick">${esc(G.course.name)} · ${span} · par ${par}</p>
+      <h1>${tot} <small>(${vp(tot - par)})</small></h1>
+      ${isBest && prev != null ? `<p class="facts"><b>New best, ${prev - tot} better than before.</b></p>` : prev != null && G.list.length > 1 ? `<p class="facts">Your best here is ${prev}.</p>` : ''}
+      ${scorecard(G.list, G.cards, null, G.list[0].i)}
+      <div class="two"><button class="big" data-act="crs-again" autofocus>Play again</button><button data-act="courses">Courses</button></div>
+      <button data-act="home">Menu</button>
+    </div>`, 'result');
+}
+// ---------- golfers: six presets, and the Pro character creator (see golfer.js) ----------
+let draft = null, draftPart = 'shirt', draftBase = 0;
+const lookFor = id => id === 'cur' ? LOOKS.cur() : id === 'draft' ? draft : id === 'custom' ? LOOKS.custom : LOOKS.byId(id);
+function paintGolfers(now) {
+  for (const c of $('ov').querySelectorAll('canvas[data-gid]')) { const l = lookFor(c.dataset.gid); if (l) LOOKS.paint(c, l, c.id === 'gprev' ? now || 0 : 0, c.dataset.scene !== '0'); }
+}
+// the big preview breathes and blinks; repaint only when its frame changes
+let gAnimOn = false;
+function golferAnim() {
+  if (gAnimOn) return; gAnimOn = true; let last = '';
+  const step = now => {
+    const c = $('gprev'); if (!c || $('ov').hidden) { gAnimOn = false; return; }
+    const f = reduced ? '0' : Math.floor(now / 700) % 2 + '|' + (now % 4200 > 4050);
+    if (f !== last) { last = f; const l = lookFor(c.dataset.gid); if (l) LOOKS.paint(c, l, reduced ? 0 : now); }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function golferScreen() {
+  mode = 'home'; menuMode(); syncPro();
+  const L = LOOKS.cur(), pro = hasPro(), cu = LOOKS.custom;
+  const list = LOOKS.PRESETS.concat(cu ? [cu] : []);
+  const on = id => id === (LOOKS.sel === 'custom' && !pro ? 'ace' : LOOKS.sel) && (id !== 'custom' || pro);
+  showOverlay(`
+    <div class="card golfer">
+      ${backBtn()}
+      <h1>Golfer</h1>
+      <div class="gstage"><canvas id="gprev" width="264" height="216" data-gid="cur" role="img" aria-label="${esc(L.name)}"></canvas>
+        <p><b>${esc(L.name)}</b><small>${esc(L.blurb || 'Your own design')}</small></p></div>
+      <div class="glist" role="radiogroup" aria-label="Choose your golfer">
+        ${list.map(l => `<button class="gpick" role="radio" aria-checked="${on(l.id)}" data-act="gsel" data-id="${l.id}" ${l.id === 'custom' && !pro ? 'disabled' : ''} ${on(l.id) ? 'autofocus' : ''}><canvas width="88" height="132" data-gid="${l.id}" aria-hidden="true"></canvas><span>${esc(l.name)}${l.id === 'custom' ? '<span class="pro">Pro</span>' : ''}</span></button>`).join('')}
+      </div>
+      <p class="note">Looks only. Every golfer hits the ball the same way.</p>
+      <div class="b18">
+        <h2>Character creator <span class="pro">Pro</span></h2>
+        <p class="note">${pro ? 'Design your own golfer: skin, hair, shirt, trousers, hat and shoe colours, plus hair style, hat and build.' : 'Pro unlocks the creator. Try it now; using your design needs Pro.'}</p>
+        <button data-act="gmake">${cu ? 'Edit your golfer' : 'Create your own'}</button>
+      </div>
+    </div>`, 'golfer');
+  paintGolfers(); golferAnim();
+}
+function makerScreen() {
+  mode = 'home'; menuMode(); syncPro();
+  const pro = hasPro(), d = draft, cols = LOOKS.SWATCH[draftPart], val = d[draftPart].toLowerCase();
+  const seg = (k, opts, label) => `<div class="seg" role="radiogroup" aria-label="${label}"><span>${label}</span><div>${opts.map(([v, n]) => `<button role="radio" aria-checked="${d[k] === v}" data-act="gopt" data-k="${k}" data-v="${v}">${n}</button>`).join('')}</div></div>`;
+  const rp = LOOKS.ramp(d[draftPart]);
+  showOverlay(`
+    <div class="card maker">
+      ${backBtn('golfer', 'Golfers')}
+      <h1>Creator <span class="pro">Pro</span></h1>
+      <div class="gstage mk"><canvas id="gprev" width="264" height="216" data-gid="draft" role="img" aria-label="Your golfer"></canvas></div>
+      <div class="two"><button data-act="grand">Randomise</button><button data-act="gbase">Preset: ${esc(LOOKS.PRESETS[draftBase].name)} ▶</button></div>
+      <label class="fld">Name <input id="gname" maxlength="12" value="${esc(d.name)}" autocomplete="off"></label>
+      <h2>Shape</h2>
+      ${seg('build', LOOKS.BUILDS, 'Build')}${seg('hairStyle', LOOKS.HAIRS, 'Hair')}${seg('hat', LOOKS.HATS, 'Hat')}
+      <h2>Colours</h2>
+      <div class="parts" role="tablist" aria-label="Part to colour">${LOOKS.PARTS.map(p => `<button role="tab" aria-selected="${p === draftPart}" data-act="gpart" data-p="${p}"><i style="background:${d[p]}"></i>${LOOKS.PART_NAMES[p]}</button>`).join('')}</div>
+      <div class="sw" role="radiogroup" aria-label="${LOOKS.PART_NAMES[draftPart]} colour">${cols.map(c => `<button role="radio" aria-checked="${c === val}" aria-label="${c}" data-act="gcol" data-c="${c}" style="--c:${c}"></button>`).join('')}</div>
+      <div class="ramp"><span>Shading</span>${[0, 1, 2].map(t => `<i style="background:${rp[t]}" title="${['Shade', 'Base', 'Light'][t]}"></i>`).join('')}
+        <label>Any colour <input type="color" id="gany" value="${val}" aria-label="Any ${LOOKS.PART_NAMES[draftPart].toLowerCase()} colour"></label></div>
+      ${pro ? `<button class="big" data-act="gsave">Use this golfer</button>` : `<button class="big" data-act="gpro">Unlock with Pro</button><p class="note center">Pro also unlocks the Back 18 and 12 extra hours to finish a daily round.</p>`}
+    </div>`, 'maker');
+  paintGolfers(); golferAnim();
+}
+// keep focus on the same control after a refresh, so keyboard players don't lose their place
+function refocus(b) {
+  const sel = ['act', 'k', 'v', 'c', 'p', 'id'].filter(k => b.dataset[k]).map(k => `[data-${k}="${b.dataset[k]}"]`).join('');
+  const n = sel && $('ov').querySelector('button' + sel); if (n) n.focus({ preventScroll: true });
+}
+const GACTS = new Set(['golfer', 'gsel', 'gmake', 'gopt', 'gpart', 'gcol', 'grand', 'gbase', 'gsave', 'gpro']);
+function golferAct(a, b) {
+  if (a === 'golfer') golferScreen();
+  else if (a === 'gsel') { LOOKS.select(b.dataset.id); golferScreen(); refocus(b); }
+  else if (a === 'gmake') { draft = LOOKS.clean(LOOKS.custom || Object.assign({}, LOOKS.cur(), { name: save.name || 'You' })); draftPart = 'shirt'; draftBase = Math.max(0, LOOKS.PRESETS.findIndex(p => p.id === LOOKS.cur().id)); makerScreen(); }
+  else if (a === 'gopt') { draft[b.dataset.k] = b.dataset.v; makerScreen(); refocus(b); }
+  else if (a === 'gpart') { draftPart = b.dataset.p; makerScreen(); refocus(b); }
+  else if (a === 'gcol') { draft[draftPart] = b.dataset.c; makerScreen(); refocus(b); }
+  else if (a === 'grand') { draft = LOOKS.random({ name: draft.name }); makerScreen(); refocus(b); }
+  else if (a === 'gbase') { draftBase = (draftBase + 1) % LOOKS.PRESETS.length; draft = LOOKS.clean(Object.assign({}, LOOKS.PRESETS[draftBase], { name: draft.name })); makerScreen(); refocus(b); }
+  else if (a === 'gsave') { if (!hasPro()) return; LOOKS.saveCustom(draft); toast('Saved. ' + LOOKS.custom.name + ' tees off next.', 1800); golferScreen(); }
+  else if (a === 'gpro') { toast('Pro isn\'t on sale yet. Your design is kept until you leave this screen.', 2600); AU.play('error'); }
+}
 function statsScreen() {
   mode = 'home'; menuMode();
   if (NET.on && !statsScreen.asked) { statsScreen.asked = true; netWeek().then(() => { if (screen === 'stats') statsScreen(); setTimeout(() => { statsScreen.asked = false; }, 30000); }); }
@@ -674,10 +891,10 @@ function statsScreen() {
     </div>`, 'stats');
 }
 let settingsFrom = 'home', resetArmed = false;
+const sl = (key, label) => `<label><span>${label}</span><input type="range" min="0" max="10" step="1" value="${Math.round(S[key] * 10)}" data-set="${key}" aria-label="${label} volume"><output>${Math.round(S[key] * 10)}</output></label>`;
 function settingsScreen(from) {
   if (from) settingsFrom = from;
   if (!paused) { mode = 'home'; menuMode(); }
-  const sl = (key, label) => `<label><span>${label}</span><input type="range" min="0" max="10" step="1" value="${Math.round(S[key] * 10)}" data-set="${key}" aria-label="${label} volume"><output>${Math.round(S[key] * 10)}</output></label>`;
   const tg = (key, label, hint) => `<div class="tog"><span>${label}<small>${hint}</small></span><button data-tog="${key}" aria-pressed="${!!S[key]}">${S[key] ? 'On' : 'Off'}</button></div>`;
   showOverlay(`
     <div class="card">
@@ -707,6 +924,7 @@ function settingsScreen(from) {
       <label class="fld">Server address <input id="srv" value="${esc(S.server)}" placeholder="https://…" inputmode="url" autocomplete="off" spellcheck="false"></label>
       <button data-act="srv">Save and connect</button>
       <p class="note" role="status">${esc(NET.status)}</p>
+      ${S.server ? ACC.section() : ''}
       <h2>Data</h2>
       <p class="note">Your results, streak and settings live in this browser only.</p>
       <button data-act="reset" class="${resetArmed ? 'danger' : ''}">${resetArmed ? 'Tap again to erase everything' : 'Reset stats and streak'}</button>
@@ -716,7 +934,7 @@ function settingsScreen(from) {
 const HELP = [
   ['The daily round', `<p>Every day brings two new holes. Everyone in the world gets the same two.</p><p>You get <b>one ranked round</b>. Your score is the total for both holes, and it counts as soon as you tee off. If you leave mid-round you can pick it up again later today.</p><p>Finish to get a share card, a streak and your place in the field. Practice the holes as often as you like afterwards.</p>`],
   ['Aim and club', `<p><b>Aim</b> with the ◀ ▶ buttons, the arrow keys, or by dragging sideways on the view. The map in the corner shows the whole hole and your aim line.</p><p><b>Clubs</b>: − and + (or ↑ ↓). The flashing marker on the course is where the ball lands with no wind. The best club is picked for you each shot.</p><p>Watch the <b>wind</b> box in the bottom corner: the arrow shows where it blows.</p>`],
-  ['The swing', `<div class="diag" aria-hidden="true"><i class="z0"></i><i class="z1"></i><i class="z2"></i><i class="z3"></i><em style="left:16%">1</em><em style="left:70%">2</em><em style="left:16.5%;top:62%">3</em></div><p>Three clicks: Space, the Swing button, or tap the meter.</p><ol><li><b>Start</b> the swing. The marker runs right.</li><li><b>Set power</b> where you want it. Past 100% goes further but is harder to time.</li><li><b>Snap</b>: stop the marker on the white line as it comes back. Early pulls left, late slices right.</li></ol>`],
+  ['The swing', `<div class="diag" aria-hidden="true"><i class="z0"></i><i class="z1"></i><i class="z2"></i><i class="z3"></i><em style="left:16%">1</em><em style="left:70%">2</em><em style="left:16.5%;top:62%">3</em></div><p>Three clicks: Space, the Swing button, or tap the meter.</p><ol><li><b>Start</b> the swing. The marker runs right.</li><li><b>Set power</b> where you want it. Past 100% goes further but is harder to time.</li><li><b>Snap</b>: stop the marker on the white line as it comes back. Early hooks left, late slices right, and a miss costs distance too.</li></ol><p>Past 100% the ball goes further, but the swing pulls left, the marker comes back faster and there's no perfect window: any miss is bigger.</p><p><b>Striking point</b>: tap the ball beside the Swing button (or W A S D, X to centre). Left of centre draws the ball (starts right, curves left), right fades it. Top gives topspin: lower and more roll. Bottom gives backspin: higher, it stops quickly and can spin back on the green. It resets after each shot.</p>`],
   ['Putting', `<p>Putting is two clicks: start, then set the power.</p><p>The meter scales to the putt. Its labels are yards on a flat green, and the blue tick is the power for the distance to the hole.</p><p>The grid shows the slope, and the yellow dots roll downhill. The info line under the view reads the break for you.</p>`],
   ['Hazards and scoring', `<p><b>Water</b> costs a stroke and you drop beside it. <b>Out of bounds</b> costs a stroke and you play again from the same spot.</p><p>Bunkers and trees cut your power. The Sand Wedge is the best club out of sand.</p><p>After ten strokes on a hole you pick up and score 11. Birdies and better get a cheer.</p>`],
   ['Controls', `<table class="keys"><tr><th>Swing</th><td>Space · Swing button · tap meter</td></tr><tr><th>Aim</th><td>← → (Shift for fine) · ◀ ▶ · drag the view</td></tr><tr><th>Club</th><td>↑ ↓ · − +</td></tr><tr><th>Pause</th><td>Esc or P · Menu button</td></tr><tr><th>Skip flyover</th><td>Tap the view · Space</td></tr></table><p>On a phone, turn it sideways for a bigger view with the controls beside it.</p>`],
@@ -756,10 +974,11 @@ function pauseScreen() {
       <h1>Paused</h1>
       <p class="facts">Shot ${G.st.strokes + 1} · ${yd(distTo(G.st, G.h))} to the pin${G.cards.length ? ' · ' + vp(G.cards.reduce((a, c) => a + c.s - c.par, 0)) + ' before this hole' : ''}</p>
       <button class="big" data-act="resume" autofocus>Resume</button>
+      <div class="set vol">${sl('sfx', 'Effects')}${sl('music', 'Music')}</div>
       <div class="two"><button data-act="help-p">How to play</button><button data-act="settings-p">Settings</button></div>
       ${ranked ? '' : `<button data-act="restart">Restart this hole</button>`}
       <button data-act="quit">Quit to menu</button>
-      <p class="note">${ranked ? 'Your ranked round is saved shot by shot. Resume it from the menu any time today.' : 'Practice rounds are not saved.'}</p>
+      <p class="note">${ranked ? 'Your ranked round is saved shot by shot. Resume it from the menu any time today.' : G.kind === 'course' ? 'Course rounds are saved after every hole. Carry on from Courses.' : 'Practice rounds are not saved.'}</p>
     </div>`, 'pause');
 }
 function resume() {
@@ -814,9 +1033,9 @@ function showBetween() {
       <p class="kick">${holeTitle()} · Par ${c.par}</p>
       <h1>${scoreName(c.s, c.par, c.holed)}</h1>
       <p class="facts">${c.holed ? c.s + ' strokes' : 'Picked up'} · ${vp(tot)} for the round</p>
-      ${G.kind === 'back18' ? scorecard(G.list, G.cards, G.challenge && G.challenge.cards) : ''}
-      <button class="big" data-act="next" autofocus>Next: hole ${G.idx + 2}, par ${h.par}, ${h.len} yd</button>
-      ${G.ranked ? '<p class="note">Your round is saved. You can leave and finish it later today.</p>' : ''}
+      ${G.kind === 'back18' ? scorecard(G.list, G.cards, G.challenge && G.challenge.cards) : G.kind === 'course' ? scorecard(G.list, G.cards, null, G.list[0].i) : ''}
+      <button class="big" data-act="next" autofocus>Next: hole ${holeNo(G.idx + 1)}${h.name ? ' (' + esc(h.name) + ')' : ''}, par ${h.par}, ${h.len} yd</button>
+      ${G.ranked ? '<p class="note">Your round is saved. You can leave and finish it later today.</p>' : G.kind === 'course' ? '<p class="note">Your round is saved after every hole. Leave any time and carry on from Courses.</p>' : ''}
     </div>`, 'between');
 }
 function showPracticeEnd(tot, par) {
@@ -901,6 +1120,17 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'arc-play') startRound('practice', dayList(archiveDay), false);
   else if (a === 'next') loadHole(G.idx + 1);
   else if (a === 'b18s') back18Screen();
+  else if (a === 'courses') coursesScreen();
+  else if (a === 'crs-pick') { courseSel = b.dataset.id; coursesScreen(); }
+  else if (a === 'crs-18') startCourse(courseSel, 0, 18);
+  else if (a === 'crs-f9') startCourse(courseSel, 0, 9);
+  else if (a === 'crs-b9') startCourse(courseSel, 9, 9);
+  else if (a === 'crs-one') startCourse(courseSel, courseHoleSel, 1);
+  else if (a === 'crs-prev') { courseHoleSel--; coursesScreen(); }
+  else if (a === 'crs-next') { courseHoleSel++; coursesScreen(); }
+  else if (a === 'crs-resume') resumeCourse();
+  else if (a === 'crs-again') startCourse(G.course.id, G.list[0].i, G.list.length);
+  else if (a === 'editor') location.href = EDITOR_URL;
   else if (a === 'b18') startRound('back18', back18List(TODAY - 1), false);
   else if (a === 'code') {
     const raw = $('code').value.trim();
@@ -919,6 +1149,7 @@ $('ov').addEventListener('click', ev => {
     if (c.start > TODAY || (c.start === TODAY && !save.results[TODAY])) { $('code-msg').textContent = c.start > TODAY ? 'That challenge includes holes from a day you haven\'t reached yet. Try it tomorrow.' : 'That challenge includes today\'s holes. Play your ranked round first, then take it.'; AU.play('error'); return; }
     startRound('back18', back18List(c.start), false, { challenge: c });
   }
+  else if (GACTS.has(a)) golferAct(a, b);
   else if (a === 'stats') statsScreen();
   else if (a === 'settings') settingsScreen('home');
   else if (a === 'settings-p') settingsScreen('pause');
@@ -931,7 +1162,8 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'restart') { paused = false; loadHole(G.idx); }
   else if (a === 'quit') { paused = false; home(); }
   else if (a === 'home') home();
-  else if (a === 'srv') { S.server = $('srv').value.trim().replace(/\/+$/, ''); persist(); NET.status = 'Connecting…'; settingsScreen(); netInit().then(() => { if (screen === 'settings') settingsScreen(); }); }
+  else if (a.startsWith('acc-')) ACC.act(a, b);
+  else if (a === 'srv') { S.server = $('srv').value.trim().replace(/\/+$/, ''); persist(); NET.status = 'Connecting…'; settingsScreen(); netInit().then(() => { syncPro(); if (screen === 'settings') settingsScreen(); }); }
   else if (a === 'reset') {
     if (!resetArmed) { resetArmed = true; settingsScreen(); return; }
     resetArmed = false; save.results = {}; save.ticket = null; save.seenHelp = true; persist(); AU.play('back'); settingsScreen();
@@ -940,13 +1172,21 @@ $('ov').addEventListener('click', ev => {
   else if (a === 'replay') { const n = G.list[0].n, r = save.results[n]; copy(JSON.stringify({ day: n, physics: r.v, holes: resHoles(r).map(c => ({ slot: c.slot || 1, shots: c.shots })) }), b, 'Copied'); }
 });
 $('ov').addEventListener('input', ev => {
+  if (screen === 'maker' && draft) {
+    if (ev.target.id === 'gname') { draft.name = ev.target.value; return; }
+    if (ev.target.id === 'gany') { // live while dragging; the swatches catch up when the picker closes
+      draft[draftPart] = ev.target.value.toLowerCase(); const c = $('gprev'); if (c) LOOKS.paint(c, draft, 0);
+      const i = $('ov').querySelector(`[data-p="${draftPart}"] i`); if (i) i.style.background = draft[draftPart];
+      return;
+    }
+  }
   const k = ev.target.dataset && ev.target.dataset.set; if (!k) return;
   S[k] = Number(ev.target.value) / 10; ev.target.nextElementSibling.textContent = ev.target.value;
   if (S[k] > 0 && S.muted) { S.muted = false; syncMute(); }
   persist(); applyAudio();
   if (k === 'music' && S.music > 0 && !paused) AU.music('title');
 });
-$('ov').addEventListener('change', ev => { const k = ev.target.dataset && ev.target.dataset.set; if (k === 'sfx' || k === 'amb') AU.play(k === 'sfx' ? 'hit' : 'blip'); });
+$('ov').addEventListener('change', ev => { if (ev.target.id === 'gany' && screen === 'maker') { makerScreen(); return; } const k = ev.target.dataset && ev.target.dataset.set; if (k === 'sfx' || k === 'amb') AU.play(k === 'sfx' ? 'hit' : 'blip', k === 'sfx' ? { c: 4, q: 0, p: 90, lie: 'fair' } : null); });
 function share(text, btn) {
   if (navigator.share && matchMedia('(hover: none)').matches) { navigator.share({ text }).catch(() => copy(text, btn, 'Copied')); return; }
   copy(text, btn, 'Copied');
@@ -971,30 +1211,45 @@ function swingClick() {
   AU.unlock();
   const now = performance.now();
   if (meter.phase === 'idle' && now - introEnd < 350) return; // a press meant to skip the flyover as it ends shouldn't start a swing
-  if (meter.phase === 'idle') { meter = { phase: 'up', p: 0, power: 0, t0: now }; AU.play('tick'); buzz(8); }
+  if (meter.phase === 'idle') { meter = { phase: 'up', p: 0, power: 0, t0: now }; AU.play('tick', { n: 1 }); buzz(8); }
   else if (meter.phase === 'up') {
     meter.power = Math.max(1, Math.min(110, Math.round(meter.p)));
     if (club === PUTTER) { meter.phase = 'idle'; meter.flash = { p: meter.p, t: now }; takeShot(puttP(meter.p), 0); return; }
-    meter.phase = 'down'; meter.t0 = now; meter.flash = { p: meter.power, t: now }; AU.play('tick'); buzz(8);
+    meter.phase = 'down'; meter.t0 = now; meter.flash = { p: meter.power, t: now }; AU.play('tick', { n: 2 }); buzz(8);
   } else if (meter.phase === 'down') {
     const p = meter.p;
-    const win = assistOn() ? 2.4 : 0.8; // assist: a wider perfect window (practice only)
-    let e = Math.abs(p) < win ? 0 : Math.round(-p * 100 / (assistOn() ? 24 : 12));
-    e = Math.max(-100, Math.min(100, e));
+    const e = snapError(p);
     meter.phase = 'idle'; meter.flash = { p, t: now, perfect: e === 0 };
-    if (e === 0) toast('Perfect strike', 900);
+    strikeToast(meter.power, e);
     takeShot(meter.power, e);
   }
 }
+// The snap: where the marker was when the third click came, as a timing error for the shot.
+// Early (marker still above the line) hooks left, late slices right. A miss of 10% of the meter
+// (about 0.1 s) is the worst. Past 100% the perfect window shrinks to nothing and the marker comes
+// back faster, and core.js adds a pull and widens any miss on top (see strikeError there).
+const over = () => Math.max(0, meter.power - 100);
+function snapError(p) {
+  const win = assistOn() ? 2.4 : Math.max(0, 0.8 - over() * 0.08); // assist: a wider perfect window (practice only)
+  const e = Math.abs(p) <= win ? 0 : Math.round(-p * 100 / (assistOn() ? 20 : 10));
+  return Math.max(-100, Math.min(100, e));
+}
+function strikeToast(power, e) {
+  const ef = FL.strikeError({ p: power, e }), m = Math.abs(ef);
+  if (ef === 0) toast('Perfect strike', 900);
+  else if (power > 100 && m >= 20) toast(ef < 0 ? 'Overswing! Hooked left' : 'Overswing! Sliced right', 1300);
+  else if (m >= 45) toast(ef < 0 ? 'Hooked left' : 'Sliced right', 1200);
+  else if (m >= 15) toast(ef < 0 ? 'Pulled a little left' : 'Pushed a little right', 1000);
+}
 function tickMeter(now) {
   if (paused) return;
-  const sp = (club === PUTTER ? SPEED * 0.8 : SPEED) * (assistOn() ? 0.55 : 1);
+  const sp = (club === PUTTER ? SPEED * 0.8 : SPEED) * (assistOn() ? 0.55 : 1) * (meter.phase === 'down' ? 1 + over() * 0.04 : 1);
   if (meter.phase === 'up') {
     meter.p = (now - meter.t0) / 1000 * sp;
     if (meter.p >= 110) { meter.p = 110; meter.power = 110; if (club === PUTTER) { meter.phase = 'idle'; takeShot(puttP(110), 0); return; } meter.phase = 'down'; meter.t0 = now; }
   } else if (meter.phase === 'down') {
     meter.p = meter.power - (now - meter.t0) / 1000 * sp;
-    if (meter.p <= MLO) { meter.phase = 'idle'; takeShot(meter.power, 100); toast('Mistimed. Big slice.', 1400); }
+    if (meter.p <= MLO) { meter.phase = 'idle'; takeShot(meter.power, 100); toast('Missed the snap. Big slice.', 1400); }
   }
 }
 function drawMeter() {
@@ -1028,6 +1283,44 @@ function drawMeter() {
   ctl.classList.toggle('lock', (busy && !intro) || meter.phase !== 'idle'); // aim and club can't change now
   ctl.classList.toggle('busy', busy && !intro);
 }
+
+// ---------- striking point (PGA '96 style ball) ----------
+// Tap a spot on the ball, or W A S D to move it and X to centre it. Left of centre draws, right fades,
+// above gives topspin (lower, more roll), below backspin (higher, checks up). Not used for putts.
+const SPIN_LABEL = (x, y) => {
+  const side = x < 0 ? (x < -1 ? 'Draw' : 'Slight draw') : x > 0 ? (x > 1 ? 'Fade' : 'Slight fade') : '';
+  const sp = y < 0 ? (y < -1 ? 'Backspin' : 'Some backspin') : y > 0 ? (y > 1 ? 'Topspin' : 'Some topspin') : '';
+  return side && sp ? side + ', ' + sp.toLowerCase() : side || sp || 'Centre';
+};
+function drawSpin() {
+  const g = sxg, R = 22, c = 24, putt = club === PUTTER;
+  g.clearRect(0, 0, 48, 48);
+  g.fillStyle = '#0a2418'; g.beginPath(); g.arc(c, c, R + 1, 0, 2 * Math.PI); g.fill();
+  g.fillStyle = putt ? '#8a978f' : '#f4f4ee'; g.beginPath(); g.arc(c, c, R, 0, 2 * Math.PI); g.fill();
+  g.fillStyle = putt ? '#77837c' : '#d3d6cc'; // dimples
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) if (i * i + j * j < 7 && (i + j) % 2 === 0) g.fillRect(c + i * 7 - 1, c + j * 7 - 1, 2, 2);
+  g.fillStyle = '#9aa39c'; g.fillRect(c - R + 3, c, 2 * R - 6, 1); g.fillRect(c, c - R + 3, 1, 2 * R - 6);
+  if (!putt) {
+    const px = c + strike.x * 6, py = c - strike.y * 6;
+    g.fillStyle = '#111'; g.fillRect(px - 4, py - 4, 9, 9);
+    g.fillStyle = '#ff4d3d'; g.fillRect(px - 3, py - 3, 7, 7);
+  }
+  const lab = putt ? 'Putter: no spin' : SPIN_LABEL(strike.x, strike.y);
+  if ($('spin-l').textContent !== (putt ? '—' : lab)) $('spin-l').textContent = putt ? '—' : lab;
+  $('spin-b').setAttribute('aria-label', 'Striking point: ' + lab + '. Tap the ball, or W A S D, X to centre');
+}
+function setStrike(x, y) {
+  if (!canControl() || club === PUTTER) return;
+  x = Math.max(-FL.SPIN_MAX, Math.min(FL.SPIN_MAX, x)); y = Math.max(-FL.SPIN_MAX, Math.min(FL.SPIN_MAX, y));
+  if (x === strike.x && y === strike.y) return;
+  strike = { x, y }; AU.play('blip'); drawSpin();
+}
+sv.addEventListener('pointerdown', e => {
+  if (!primary(e)) return; e.preventDefault();
+  const r = sv.getBoundingClientRect(), u = ((e.clientX - r.left) / r.width * 48 - 24) / 6, v = -((e.clientY - r.top) / r.height * 48 - 24) / 6;
+  setStrike(Math.round(u), Math.round(v));
+});
+$('spin-b').addEventListener('click', e => { if (e.detail === 0) setStrike(0, 0); }); // Enter on the focused ball centres it
 
 // ---------- 3D view ----------
 // camera: position (x,y), height z (yards), yaw a (angle units), focal length f (px), horizon row hy
@@ -1089,7 +1382,7 @@ function render(now) {
   }
   // sprites, far to near
   const spr = [];
-  const ball = anim ? frameAt(anim) : { x: G.st.x, y: G.st.y, z: 0 };
+  const ball = anim && anim.sw.hit ? frameAt(anim) : anim ? { x: anim.from.x, y: anim.from.y, z: 0 } : { x: G.st.x, y: G.st.y, z: 0 }; // the ball sits still until the club gets there
   for (const t of art.trees) {
     const dx = t.x - v.x, dy = t.y - v.y, d = dx * fx + dy * fy;
     if (d < (v.near || 1.5) || d > treeFar) continue;
@@ -1104,7 +1397,7 @@ function render(now) {
     const isPutt = anim ? anim.putt : club === PUTTER;
     const off = isPutt ? 0.6 : 0.95;
     const gp = project(v, gx + gfy * off, gy - gfx * off, 0);
-    if (gp && gp.d > 2.2) spr.push({ d: gp.d + 0.05, fn: () => drawGolfer(gp, isPutt) }); // the chase camera passes over him: don't draw him huge
+    if (gp && gp.d > 2.2) spr.push({ d: gp.d + 0.05, fn: () => drawGolfer(gp, isPutt, anim ? anim.sw : null, anim ? anim.wood : club <= 1) }); // the chase camera passes over him: don't draw him huge
   }
   if (!(G.st.holed && !anim)) {
     const bp = project(v, ball.x, ball.y, ball.z), sp = project(v, ball.x, ball.y, 0);
@@ -1178,39 +1471,253 @@ function pline(x0, y0, x1, y1, w, col) {
   const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0))));
   for (let i = 0; i <= n; i++) { const t = i / n; cx.fillRect(Math.round(x0 + (x1 - x0) * t - w / 2), Math.round(y0 + (y1 - y0) * t - w / 2), w, w); }
 }
-// golfer seen side-on, facing the ball on his right
-function drawGolfer(p, isPutt) {
-  const k = p.k, X = p.sx, Y = p.sy;
-  const P = (x, y) => [X + x * k, Y - y * k];
-  let frac = 0, thru = 0;
-  if (anim && follow > 0) thru = easeOut(Math.min(1, follow));
-  else if (meter.phase === 'up') frac = Math.min(1.1, meter.p / 100);
-  else if (meter.phase === 'down') frac = Math.max(0, meter.p / Math.max(1, meter.power)) * Math.min(1.1, meter.power / 100);
-  let th, dl;
-  const armL = 0.62, clubL = isPutt ? 0.78 : 0.98;
-  if (isPutt) { th = -1.45 - frac * 0.45 + thru * 0.45; dl = -0.05; }
-  else if (thru > 0) { th = -1.2 + thru * 3.0; dl = 0.25 + thru * 0.5; }
-  else { th = -1.2 - frac * 2.75; dl = 0.25 - frac * 1.2; }
-  const lean = isPutt ? 0.22 : 0.16;
-  const hip = P(0.02, 0.92), sh = P(lean, 1.42), head = P(lean + 0.12, 1.6);
-  const lw = Math.max(2, Math.round(0.13 * k));
-  pline(...P(-0.12, 0), ...P(-0.02, 0.48), lw, '#23304f'); pline(...P(-0.02, 0.48), ...hip, lw, '#23304f');
-  pline(...P(0.16, 0), ...P(0.12, 0.48), lw, '#2b3a60'); pline(...P(0.12, 0.48), ...hip, lw, '#2b3a60');
-  cx.fillStyle = '#f4f4f4'; const sz = Math.max(2, Math.round(0.12 * k));
-  cx.fillRect(Math.round(P(-0.12, 0)[0] - sz / 2), Math.round(Y - sz / 2), sz + 1, Math.max(1, Math.round(sz / 2)));
-  cx.fillRect(Math.round(P(0.16, 0)[0] - sz / 2), Math.round(Y - sz / 2), sz + 1, Math.max(1, Math.round(sz / 2)));
-  pline(...hip, ...sh, Math.max(3, Math.round(0.24 * k)), '#d8343a');
-  const hands = [sh[0] + Math.cos(th) * armL * k, sh[1] - Math.sin(th) * armL * k];
-  const ca = th + dl, ch = [hands[0] + Math.cos(ca) * clubL * k, hands[1] - Math.sin(ca) * clubL * k];
-  pline(...hands, ...ch, Math.max(1, Math.round(0.03 * k)), '#cfd6d8');
-  cx.fillStyle = '#3a3f44'; cx.fillRect(Math.round(ch[0] - 1), Math.round(ch[1] - 1), Math.max(2, Math.round(0.08 * k)), Math.max(2, Math.round(0.05 * k)));
-  pline(...sh, ...hands, Math.max(2, Math.round(0.1 * k)), '#e0464c');
-  cx.fillStyle = '#f0b88a'; cx.fillRect(Math.round(hands[0] - 1), Math.round(hands[1] - 1), Math.max(2, Math.round(0.08 * k)), Math.max(2, Math.round(0.08 * k)));
-  const hr = Math.max(2, Math.round(0.11 * k)), hx = Math.round(head[0]), hy = Math.round(head[1]);
-  blob(cx, hx, hy, hr, hr, '#f0b88a');
-  cx.fillStyle = '#f7f7f2'; cx.fillRect(hx - hr, hy - hr, hr * 2 + 1, Math.max(1, Math.round(hr * 0.8)));
-  cx.fillRect(hx + hr - 1, hy - Math.round(hr * 0.3), Math.max(2, Math.round(hr * 0.9)), Math.max(1, Math.round(hr * 0.3)));
-  cx.fillStyle = '#5a3b26'; cx.fillRect(hx - hr, hy - Math.round(hr * 0.2), Math.max(1, Math.round(hr * 0.5)), Math.max(1, Math.round(hr * 0.8)));
+// ---------- golfer ----------
+// Seen down the line (from behind the ball), facing the ball on his right. He holds his address while
+// the meter runs; once the shot is set he swings in one motion and the ball leaves at impact.
+// The pose comes from keyframes (smooth Catmull-Rom between them), the trail arm bends with two-bone IK,
+// and he is drawn to a small canvas, outlined in one dark pixel and copied in. Drawing only.
+const GDEF = {
+  skin: ['#c98a5e', '#f0b88a', '#ffd9b0'], hair: ['#3a2416', '#5a3b26', '#7a5536'],
+  shirt: ['#97232b', '#d8343a', '#f2665f'], trousers: ['#1a2440', '#2b3a60', '#475b8e'],
+  cap: ['#bdbdb3', '#f4f4ee', '#ffffff'], shoes: ['#a3a39c', '#ececE6', '#ffffff'],
+  glove: ['#c8cccc', '#f4f6f6', '#ffffff'], club: ['#6f7a7d', '#c9d1d3', '#f2f6f7'],
+  wood: ['#1b1b20', '#3a3f48', '#6c7480'], belt: ['#141414', '#262626', '#3a3a3a']
+};
+// colours: the character creator (golfer.js, if loaded) can supply its own for the parts it knows
+function gcol(part, tone) {
+  if (typeof LOOKS !== 'undefined' && LOOKS.c && GDEF[part] && part !== 'glove' && part !== 'club' && part !== 'wood' && part !== 'belt') { const c = LOOKS.c(part, tone); if (c) return c; }
+  return GDEF[part][tone];
+}
+function gbuild() { const b = typeof LOOKS !== 'undefined' && LOOKS.cur ? LOOKS.cur().build : 'mid'; return b === 'slim' ? 0.88 : b === 'broad' ? 1.14 : 1; }
+// pose fields: hip, shoulders (centre), head, turn (-1 chest to camera .. 1 back to camera), hands,
+// club angle (degrees, screen maths, unwrapped so it turns the right way) and visible length,
+// lead/trail knee, lead/trail foot, trail heel lift (0..1), head turn (0 profile .. 1 back of head)
+const GF = ['hx', 'hy', 'sx', 'sy', 'dx', 'dy', 'turn', 'ax', 'ay', 'ca', 'cl', 'lkx', 'lky', 'tkx', 'tky', 'lfx', 'tfx', 'heel', 'hturn'];
+const SWING_K = [ // u: 0 address, 1 top, 2 impact, 3 finish
+  [0, [-0.08, 0.90, 0.22, 1.34, 0.34, 1.50, 0, 0.32, 0.70, -48, 1, 0.07, 0.47, 0.10, 0.47, -0.02, 0.02, 0, 0]],
+  [0.33, [-0.08, 0.90, 0.21, 1.35, 0.34, 1.50, -0.35, 0.17, 0.83, -150, 0.55, 0.08, 0.47, 0.10, 0.47, -0.02, 0.02, 0, 0]],
+  [0.68, [-0.09, 0.90, 0.19, 1.36, 0.33, 1.50, -0.75, 0.05, 1.22, -262, 0.85, 0.10, 0.47, 0.08, 0.48, -0.02, 0.02, 0, 0]],
+  [1, [-0.10, 0.90, 0.17, 1.37, 0.32, 1.50, -1, -0.02, 1.70, -336, 0.8, 0.12, 0.47, 0.06, 0.48, -0.02, 0.02, 0.05, 0]],
+  [1.4, [-0.07, 0.90, 0.19, 1.36, 0.33, 1.50, -0.72, 0.05, 1.30, -282, 0.85, 0.07, 0.47, 0.08, 0.48, -0.02, 0.02, 0, 0]],
+  [1.75, [-0.03, 0.91, 0.22, 1.35, 0.33, 1.50, -0.35, 0.20, 0.86, -190, 0.6, 0.05, 0.47, 0.11, 0.47, -0.02, 0.02, 0.1, 0]],
+  [2, [0.0, 0.92, 0.24, 1.34, 0.33, 1.50, -0.05, 0.34, 0.72, -48, 1, 0.04, 0.48, 0.13, 0.47, -0.02, 0.02, 0.3, 0]],
+  [2.3, [0.03, 0.93, 0.24, 1.36, 0.31, 1.52, 0.35, 0.44, 0.88, 15, 0.6, 0.03, 0.49, 0.15, 0.48, -0.02, 0.03, 0.55, 0.1]],
+  [2.62, [0.05, 0.95, 0.19, 1.43, 0.26, 1.58, 0.75, 0.30, 1.42, 100, 0.85, 0.03, 0.5, 0.16, 0.47, -0.02, 0.04, 0.85, 0.5]],
+  [3, [0.05, 0.98, 0.10, 1.50, 0.15, 1.66, 1, 0.0, 1.80, 222, 0.75, 0.03, 0.5, 0.17, 0.46, -0.02, 0.05, 1, 0.85]]
+];
+const PUTT_K = [ // u: 0 address, 1 back, 2 impact, 3 through. The stroke runs toward and away from the camera
+  [0, [-0.06, 0.90, 0.20, 1.31, 0.33, 1.46, 0, 0.29, 0.62, -64, 1, 0.07, 0.47, 0.10, 0.47, -0.02, 0.02, 0, 0]],
+  [1, [-0.06, 0.90, 0.20, 1.31, 0.33, 1.46, -0.22, 0.26, 0.61, -78, 1.12, 0.07, 0.47, 0.10, 0.47, -0.02, 0.02, 0, 0]],
+  [2, [-0.06, 0.90, 0.20, 1.31, 0.33, 1.46, 0, 0.29, 0.62, -64, 1, 0.07, 0.47, 0.10, 0.47, -0.02, 0.02, 0, 0]],
+  [3, [-0.06, 0.90, 0.20, 1.31, 0.33, 1.46, 0.22, 0.33, 0.64, -50, 0.88, 0.07, 0.47, 0.10, 0.47, -0.02, 0.02, 0, 0.05]]
+];
+function poseAt(K, u) {
+  let i = 0; while (i < K.length - 2 && u > K[i + 1][0]) i++;
+  const t = Math.max(0, Math.min(1, (u - K[i][0]) / (K[i + 1][0] - K[i][0])));
+  const p0 = (K[i - 1] || K[i])[1], p1 = K[i][1], p2 = K[i + 1][1], p3 = (K[i + 2] || K[i + 1])[1];
+  const t2 = t * t, t3 = t2 * t, o = {};
+  for (let f = 0; f < GF.length; f++) o[GF[f]] = 0.5 * (2 * p1[f] + (p2[f] - p0[f]) * t + (2 * p0[f] - 5 * p1[f] + 4 * p2[f] - p3[f]) * t2 + (3 * p1[f] - p0[f] - 3 * p2[f] + p3[f]) * t3);
+  return o;
+}
+function mixPose(a, b, w) { const o = {}; for (const f of GF) o[f] = a[f] + (b[f] - a[f]) * w; return o; }
+// swing clock -> pose. amt: how far back (0.3 short chip .. 1 full, a little more when over-powered)
+function swingTimes(amt, isPutt) {
+  if (isPutt) { const back = 0.32 + 0.22 * amt; return { back, top: 0.03, down: back * 0.85, thru: 0.45 }; }
+  return { back: 0.38 + 0.3 * Math.min(1, amt), top: 0.06, down: 0.24 + 0.04 * Math.min(1, amt), thru: 0.55 };
+}
+const smooth = t => t * t * (3 - 2 * t);
+function swingPose(sw, isPutt) {
+  const K = isPutt ? PUTT_K : SWING_K, T = sw.T, amt = sw.amt, b = isPutt ? Math.min(1.1, amt) : Math.min(1, amt);
+  let t = sw ? sw.t : 0;
+  if (t <= 0) return poseAt(K, 0);
+  const topU = isPutt ? 1 : b;
+  const top = () => { const p = isPutt ? mixPose(poseAt(K, 0), poseAt(K, 1), b) : poseAt(K, topU); const over = isPutt ? 0 : Math.max(0, amt - 1) * 1.6; p.ca -= over * 150; p.ay += over * 0.25; p.ax -= over * 0.06; return p; };
+  if (t < T.back) { // slow takeaway, smooth into the top
+    const e = Math.pow(smooth(t / T.back), 0.7); // eases away, keeps moving into the top
+    if (isPutt) return mixPose(poseAt(K, 0), top(), e);
+    const p = poseAt(K, topU * e), q = top(), w = e * e * e; return mixPose(p, q, w); // the overswing builds near the top
+  }
+  t -= T.back;
+  if (t < T.top) return top();
+  t -= T.top;
+  if (t < T.down) { // downswing: speeds up into the ball
+    const s = Math.pow(t / T.down, 1.6);
+    if (isPutt) return mixPose(top(), poseAt(K, 2), s);
+    const start = 2 - Math.max(0.35, b), p = poseAt(K, start + (2 - start) * s);
+    return mixPose(top(), p, smooth(Math.min(1, s / 0.25)));
+  }
+  t -= T.down;
+  const e = easeOut(Math.min(1, t / T.thru));
+  const end = isPutt ? 2 + Math.min(1, 0.4 + 0.6 * b) : 2 + Math.max(0.55, Math.min(1, b + 0.1));
+  return poseAt(K, 2 + (end - 2) * e);
+}
+const GOUT = '#16121c';
+let gcan = null, gctx = null;
+function gdisc(g, x, y, r) { // filled circle of radius r (pixels), crisp
+  const R = Math.max(0.5, r), ri = Math.ceil(R);
+  for (let j = -ri; j <= ri; j++) { const w = Math.sqrt(Math.max(0, R * R - j * j)); if (w < 0.3 && j) continue; g.fillRect(Math.round(x - w), Math.round(y + j), Math.max(1, Math.round(w * 2)), 1); }
+}
+function gseg(g, a, b, r0, r1, col) { // tapered limb with round ends
+  g.fillStyle = col;
+  const n = Math.max(1, Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]))));
+  for (let i = 0; i <= n; i++) { const t = i / n; gdisc(g, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, r0 + (r1 - r0) * t); }
+}
+function gline(g, a, b, col) { g.fillStyle = col; const n = Math.max(1, Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])))); for (let i = 0; i <= n; i++) { const t = i / n; g.fillRect(Math.round(a[0] + (b[0] - a[0]) * t), Math.round(a[1] + (b[1] - a[1]) * t), 1, 1); } }
+function gpoly(g, pts, col) { // scanline polygon fill
+  g.fillStyle = col;
+  let y0 = Infinity, y1 = -Infinity; for (const p of pts) { y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  for (let y = Math.floor(y0); y <= Math.ceil(y1); y++) {
+    const yc = y + 0.5, xs = [];
+    for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; if ((a[1] <= yc) !== (b[1] <= yc)) xs.push(a[0] + (yc - a[1]) / (b[1] - a[1]) * (b[0] - a[0])); }
+    xs.sort((p, q) => p - q);
+    for (let i = 0; i + 1 < xs.length; i += 2) { const xa = Math.round(xs[i]), xb = Math.round(xs[i + 1]); if (xb > xa) g.fillRect(xa, y, xb - xa, 1); }
+  }
+}
+// elbow for an arm from shoulder s to hand h: bent (two-bone IK) when the hand is close, else straight
+function gelbow(s, h, l1, l2, bendDown) {
+  const dx = h[0] - s[0], dy = h[1] - s[1], d = Math.sqrt(dx * dx + dy * dy) || 1e-6;
+  if (!bendDown || d >= l1 + l2) return [s[0] + dx * l1 / (l1 + l2), s[1] + dy * l1 / (l1 + l2)];
+  const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d), hh = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+  const ux = dx / d, uy = dy / d, e1 = [s[0] + ux * a - uy * hh, s[1] + uy * a + ux * hh], e2 = [s[0] + ux * a + uy * hh, s[1] + uy * a - ux * hh];
+  return e1[1] > e2[1] ? e1 : e2; // canvas y grows down: the lower elbow
+}
+function drawGolferHead(g, hx, hy, r, hturn) {
+  if (typeof LOOKS !== 'undefined' && hturn < 0.6) { const L = LOOKS.cur(); return drawHeadSide(g, Math.round(hx), Math.round(hy), Math.round(r), L, (part, tone) => LOOKS.c(part, tone, L)); } // the chosen hat and hair
+  // face to the right in profile, turning to the back of the head in the finish
+  const back = Math.min(1, hturn);
+  g.fillStyle = gcol('skin', 1); gdisc(g, hx, hy, r);
+  g.fillStyle = gcol('skin', 0); g.fillRect(Math.round(hx - r * 0.2), Math.round(hy + r * 0.55), Math.max(1, Math.round(r * 0.7)), Math.max(1, Math.round(r * 0.35))); // jaw shadow
+  // hair covers the back of the head, more of it as he turns away
+  g.fillStyle = gcol('hair', 1);
+  const hw = r * (0.9 + back * 1.1);
+  for (let j = -Math.ceil(r * 0.2); j <= Math.ceil(r * 0.85); j++) { const w = Math.sqrt(Math.max(0, r * r - j * j)); const x0 = hx - w, x1 = Math.min(hx + w, hx - w + hw); if (x1 > x0) g.fillRect(Math.round(x0), Math.round(hy + j), Math.max(1, Math.round(x1 - x0)), 1); }
+  if (back < 0.6) { // ear, eye, nose
+    g.fillStyle = gcol('skin', 0); g.fillRect(Math.round(hx - r * 0.15), Math.round(hy + r * 0.05), Math.max(1, Math.round(r * 0.3)), Math.max(1, Math.round(r * 0.4)));
+    g.fillStyle = GOUT; g.fillRect(Math.round(hx + r * 0.5), Math.round(hy - r * 0.05), 1, Math.max(1, Math.round(r * 0.22)));
+    g.fillStyle = gcol('skin', 1); g.fillRect(Math.round(hx + r * 0.9), Math.round(hy + r * 0.05), Math.max(1, Math.round(r * 0.25)), Math.max(1, Math.round(r * 0.3)));
+  }
+  // cap: crown, band shadow and a brim that points at the ball (shrinks as he turns away)
+  g.fillStyle = gcol('cap', 1);
+  for (let j = -Math.ceil(r * 1.05); j <= -Math.round(r * 0.15); j++) { const w = Math.sqrt(Math.max(0, (r * 1.06) * (r * 1.06) - j * j)); g.fillRect(Math.round(hx - w), Math.round(hy + j), Math.max(1, Math.round(w * 2)), 1); }
+  g.fillStyle = gcol('cap', 2); g.fillRect(Math.round(hx - r * 0.2), Math.round(hy - r * 0.9), Math.max(1, Math.round(r * 0.7)), Math.max(1, Math.round(r * 0.25)));
+  g.fillStyle = gcol('cap', 0); g.fillRect(Math.round(hx - r), Math.round(hy - r * 0.25), Math.round(r * 2), Math.max(1, Math.round(r * 0.15)));
+  const brim = r * 0.9 * (1 - back);
+  if (brim >= 1) { g.fillStyle = gcol('cap', 1); g.fillRect(Math.round(hx + r * 0.6), Math.round(hy - r * 0.32), Math.round(brim), Math.max(1, Math.round(r * 0.22))); }
+}
+// p: projected spot under the golfer. sw: the swing clock (null at address)
+function drawGolfer(p, isPutt, sw, isWood) {
+  const k = p.k;
+  const W = Math.ceil(2.7 * k) + 6, H = Math.ceil(2.6 * k) + 6, ox = Math.round(0.95 * k) + 3, oy = Math.round(2.35 * k) + 3;
+  if (!gcan || gcan.width < W || gcan.height < H) { gcan = document.createElement('canvas'); gcan.width = Math.max(W, gcan ? gcan.width : 0); gcan.height = Math.max(H, gcan ? gcan.height : 0); gctx = gcan.getContext('2d', { willReadFrequently: true }); }
+  const g = gctx; g.clearRect(0, 0, gcan.width, gcan.height);
+  const P = (x, y) => [ox + x * k, oy - y * k];
+  const q = sw ? swingPose(sw, isPutt) : poseAt(isPutt ? PUTT_K : SWING_K, 0);
+  const bw = gbuild();
+  const hip = P(q.hx, q.hy), sc = P(q.sx, q.sy), head = P(q.dx, q.dy), hands = P(q.ax, q.ay);
+  const turn = q.turn, at = Math.abs(turn);
+  // shoulders spread as the chest or back turns to the camera; the lead side is far at address
+  const sp = 0.13 * bw * k;
+  const shL = [sc[0] - turn * sp, sc[1] + 0.01 * k], shT = [sc[0] + turn * sp - 0.02 * k, sc[1] + 0.02 * k];
+  const limb = Math.max(1.2, 0.055 * k), thigh = Math.max(1.5, 0.068 * k * bw);
+  // club: shaft from the hands, length shown foreshortened
+  const clubL = (isPutt ? 0.69 : 0.94) * k * q.cl, ca = q.ca * Math.PI / 180;
+  const ch = [hands[0] + Math.cos(ca) * clubL, hands[1] - Math.sin(ca) * clubL];
+  const drawClub = () => {
+    gline(g, hands, ch, gcol('club', 1));
+    if (k > 40) gline(g, [hands[0] + 1, hands[1]], [ch[0] + 1, ch[1]], gcol('club', 0));
+    const hs = Math.max(2, Math.round(0.07 * k)), wood = isWood && !isPutt, hc = wood ? 'wood' : 'club';
+    g.fillStyle = gcol(hc, 1); gdisc(g, ch[0], ch[1], hs * (wood ? 0.75 : 0.55));
+    g.fillStyle = gcol(hc, 2); g.fillRect(Math.round(ch[0] - hs * 0.3), Math.round(ch[1] - hs * 0.4), Math.max(1, Math.round(hs * 0.35)), 1);
+    g.fillStyle = '#20232a'; gline(g, hands, [hands[0] + (ch[0] - hands[0]) * 0.18, hands[1] + (ch[1] - hands[1]) * 0.18], '#20232a'); // grip
+  };
+  // legs: lead (far, darker) first
+  const ankle = (fx, lift) => { // shin end, the shoe rocks onto its toe as the heel comes up
+    const a = lift * 1.25, toe = P(fx + 0.13, 0);
+    return { ank: [toe[0] - Math.cos(a) * 0.12 * k, toe[1] - Math.sin(a) * 0.12 * k - 0.05 * k], heel: [toe[0] - Math.cos(a) * 0.17 * k, toe[1] - Math.sin(a) * 0.17 * k], toe };
+  };
+  const shoe = (f, tone) => { gseg(g, f.heel, f.toe, Math.max(1, 0.035 * k), Math.max(1, 0.03 * k), gcol('shoes', tone)); };
+  const fL = ankle(q.lfx, 0), fT = ankle(q.tfx, q.heel);
+  const lk = P(q.lkx, q.lky), tk = P(q.tkx, q.tky);
+  gseg(g, hip, lk, thigh, limb * 1.05, gcol('trousers', 0)); gseg(g, lk, fL.ank, limb * 1.05, limb * 0.85, gcol('trousers', 0)); shoe(fL, 0);
+  const behind = at > 0.62; // at the top and in the finish, the club and arms pass behind the body
+  if (behind) drawClub();
+  // arms
+  const ua = 0.33 * k, fa = 0.31 * k, sleeve = Math.max(1.5, 0.06 * k * bw), arm = Math.max(1, 0.045 * k);
+  const eL = gelbow(shL, hands, ua, fa, false), eT = gelbow(shT, hands, ua, fa, turn < 0.3); // past impact the trail arm reaches across, straight
+  const drawArm = (s, e, tone) => { gseg(g, e, hands, arm, arm * 0.9, gcol('skin', tone)); gseg(g, s, [s[0] + (e[0] - s[0]) * 0.75, s[1] + (e[1] - s[1]) * 0.75], sleeve, sleeve * 0.9, gcol('shirt', tone)); };
+  if (turn > 0.62) { drawArm(shL, eL, 0); drawArm(shT, eT, 1); }
+  gseg(g, hip, tk, thigh, limb * 1.05, gcol('trousers', 1)); gseg(g, tk, fT.ank, limb * 1.05, limb * 0.85, gcol('trousers', 1)); shoe(fT, 1);
+  // trouser crease highlight on the near leg
+  gline(g, [tk[0] + limb * 0.4, tk[1] - limb], [fT.ank[0] + limb * 0.3, fT.ank[1] - limb], gcol('trousers', 2));
+  // torso: a tapered block from the hips to the shoulders, wider as he turns
+  const vx = sc[0] - hip[0], vy = sc[1] - hip[1], vl = Math.sqrt(vx * vx + vy * vy) || 1, nx = -vy / vl, ny = vx / vl;
+  const wH = (0.11 + 0.02 * at) * k * bw, wS = (0.12 + 0.045 * at) * k * bw;
+  const hipC = [hip[0] + vx * 0.02, hip[1] + vy * 0.02], shC = [sc[0] - vx * 0.04, sc[1] - vy * 0.04];
+  gpoly(g, [[hipC[0] + nx * wH, hipC[1] + ny * wH], [shC[0] + nx * wS, shC[1] + ny * wS], [shC[0] - nx * wS, shC[1] - ny * wS], [hipC[0] - nx * wH, hipC[1] - ny * wH]], gcol('shirt', 1));
+  g.fillStyle = gcol('shirt', 1); gdisc(g, shC[0], shC[1], wS * 0.98); // rounded shoulders
+  // shade the back, light the chest (which side depends on which way he faces)
+  const side = turn > 0.62 ? 1 : -1;
+  gseg(g, [hipC[0] + nx * wH * 0.6 * side, hipC[1] + ny * wH * 0.6 * side], [shC[0] + nx * wS * 0.7 * side, shC[1] + ny * wS * 0.7 * side], Math.max(1, 0.03 * k), Math.max(1, 0.04 * k), gcol('shirt', 0));
+  gline(g, [hipC[0] - nx * wH * 0.55 * side + vx * 0.2, hipC[1] - ny * wH * 0.55 * side + vy * 0.2], [shC[0] - nx * wS * 0.55 * side, shC[1] - ny * wS * 0.55 * side], gcol('shirt', 2));
+  // belt and collar
+  gseg(g, [hipC[0] + nx * wH, hipC[1] + ny * wH], [hipC[0] - nx * wH, hipC[1] - ny * wH], Math.max(1, 0.025 * k), Math.max(1, 0.025 * k), gcol('belt', 1));
+  const neck = [sc[0] + (head[0] - sc[0]) * 0.45, sc[1] + (head[1] - sc[1]) * 0.45];
+  gseg(g, sc, neck, Math.max(1, 0.045 * k), Math.max(1, 0.04 * k), gcol('skin', 0));
+  if (!behind) drawClub();
+  if (turn <= 0.62) { drawArm(shL, eL, 0); drawArm(shT, eT, 1); }
+  // gloved hands on the grip
+  g.fillStyle = gcol('glove', 1); gdisc(g, hands[0], hands[1], Math.max(1.2, 0.05 * k));
+  g.fillStyle = gcol('skin', 1); gdisc(g, hands[0] + Math.cos(ca) * 0.06 * k, hands[1] - Math.sin(ca) * 0.06 * k, Math.max(1, 0.04 * k));
+  drawGolferHead(g, head[0], head[1], Math.max(2, 0.105 * k), q.hturn);
+  // one-pixel dark outline round the whole figure
+  const iw = Math.min(gcan.width, W), ih = Math.min(gcan.height, H), img = g.getImageData(0, 0, iw, ih), d = img.data, a = new Uint8Array(iw * ih);
+  for (let i = 0; i < iw * ih; i++) a[i] = d[i * 4 + 3] > 0 ? 1 : 0;
+  const o = [0x16, 0x12, 0x1c];
+  for (let y = 0; y < ih; y++) for (let x = 0; x < iw; x++) {
+    const i = y * iw + x; if (a[i]) continue;
+    if ((x > 0 && a[i - 1]) || (x < iw - 1 && a[i + 1]) || (y > 0 && a[i - iw]) || (y < ih - 1 && a[i + iw])) { d[i * 4] = o[0]; d[i * 4 + 1] = o[1]; d[i * 4 + 2] = o[2]; d[i * 4 + 3] = 255; }
+  }
+  g.putImageData(img, 0, 0);
+  // swoosh: a short fading arc behind the clubhead through the fast part of the swing
+  if (sw && !isPutt && !reduced) {
+    const T = sw.T, t0 = T.back + T.top, t1 = t0 + T.down + 0.12;
+    if (sw.t > t0 + T.down * 0.45 && sw.t < t1) {
+      for (let s = 1; s <= 5; s++) {
+        const r = swingPose({ ...sw, t: sw.t - s * 0.012 }, false), hh = P(r.ax, r.ay), cl = (0.94 * k * r.cl), c2 = r.ca * Math.PI / 180;
+        g.fillStyle = 'rgba(255,255,255,' + (0.5 - s * 0.08).toFixed(2) + ')';
+        const x = hh[0] + Math.cos(c2) * cl, y = hh[1] - Math.sin(c2) * cl; g.fillRect(Math.round(x) - 1, Math.round(y) - 1, 2, 2);
+      }
+    }
+  }
+  cx.drawImage(gcan, 0, 0, iw, ih, Math.round(p.sx - ox), Math.round(p.sy - oy), iw, ih);
+}
+// the golfer's head seen side-on, facing right: hair style and hat from the chosen look
+function drawHeadSide(g, hx, hy, hr, L, gc) {
+  const R = (col, x, y, w, h) => { g.fillStyle = col; g.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h))); };
+  const B = (x, y, rx, ry, col) => blob(g, Math.round(x), Math.round(y), Math.max(1, Math.round(rx)), Math.max(1, Math.round(ry)), col);
+  const hs = L.hairStyle, hat = L.hat, full = hat === 'cap' || hat === 'bucket' || hat === 'flat';
+  if (hs === 'curly') B(hx - hr * 0.25, hy - hr * (full ? 0 : 0.2), hr * 1.35, hr * (full ? 1.1 : 1.3), gc('hair', 1));
+  if (hs === 'long') R(gc('hair', 1), hx - hr, hy - hr * 0.3, hr * 0.9, hr * 2.6);
+  if (hs === 'bun' && !full) B(hx - hr * 0.9, hy - hr * 0.9, hr * 0.5, hr * 0.5, gc('hair', 1));
+  B(hx, hy, hr, hr, gc('skin', 1));
+  R(gc('skin', 0), hx + hr * 0.3, hy + hr * 0.2, hr * 0.5, Math.max(1, hr * 0.25)); // jaw shade
+  if (hs !== 'bald') {
+    if (!full) R(gc('hair', 1), hx - hr, hy - hr, hr * 2 + 1, hr * 0.6); // hair on top when it shows
+    R(gc('hair', 1), hx - hr, hy - hr * 0.2, hr * 0.5, hr * 0.8); // back of the head
+  } else R(gc('hair', 1), hx - hr, hy - hr * 0.1, hr * 0.4, hr * 0.5);
+  if (hat === 'cap') {
+    R(gc('cap', 1), hx - hr, hy - hr, hr * 2 + 1, hr * 0.8);
+    R(gc('cap', 0), hx + hr - 1, hy - hr * 0.3, hr * 0.9, hr * 0.3); // peak points at the ball
+  } else if (hat === 'visor') {
+    R(gc('cap', 1), hx - hr, hy - hr * 0.55, hr * 2 + 1, hr * 0.35);
+    R(gc('cap', 0), hx + hr - 1, hy - hr * 0.3, hr * 0.9, hr * 0.3);
+  } else if (hat === 'bucket') {
+    R(gc('cap', 1), hx - hr * 0.9, hy - hr * 1.1, hr * 1.8 + 1, hr * 0.9);
+    R(gc('cap', 0), hx - hr * 1.4, hy - hr * 0.25, hr * 2.8 + 1, Math.max(1, hr * 0.25)); // brim all round
+  } else if (hat === 'flat') {
+    R(gc('cap', 1), hx - hr, hy - hr * 0.95, hr * 2.1, hr * 0.65);
+    R(gc('cap', 0), hx + hr * 0.6, hy - hr * 0.4, hr * 0.8, Math.max(1, hr * 0.25));
+  }
 }
 // slope grid on the green: the grid tilts with the slope and dots roll downhill
 function drawGreenGrid(v, now) {
@@ -1266,7 +1773,7 @@ function drawInfo() {
   const h = G.h, st = G.st;
   cx.font = '10px ' + FF; cx.textAlign = 'left'; cx.textBaseline = 'top';
   box(5, 5, 104, 39);
-  cx.fillStyle = '#ffd23f'; cx.fillText((G.warmup ? 'WARM-UP' : G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
+  cx.fillStyle = '#ffd23f'; cx.fillText((G.warmup ? 'WARM-UP' : G.kind === 'back18' ? 'HOLE ' + (G.idx + 1) + ' OF 18' : G.kind === 'course' ? 'HOLE ' + courseNo(G.idx) + '   ' : 'HOLE ' + (G.idx + 1) + ' OF 2') + '   PAR ' + h.par, 10, 8);
   cx.fillStyle = '#f2f7ee'; cx.fillText(h.len + ' YDS', 10, 19);
   cx.fillText(mode === 'home' || mode === 'result' || mode === 'between' || intro ? 'FLYOVER' : anim || mode === 'wait' ? 'SHOT ' + st.shots.length : 'SHOT ' + (st.strokes + 1) + '   ' + Math.round(distTo(st, h)) + ' TO PIN', 10, 30);
   box(5, SH - 30, 60, 25);
@@ -1423,9 +1930,17 @@ function shotSounds(b) {
   if (a.lastZ > 0.02 && b.z <= 0.001) {
     const k = Math.min(1, a.lastZ / 3 + 0.35);
     if (t === T.SAND) AU.play('sand'); else if (t === T.WATER) AU.play('splash'); else if (t === T.TREES) AU.play('trees');
-    else AU.play('land', { k: t === T.GREEN || t === T.FRINGE ? k * 0.6 : k });
+    else AU.play('land', { k: t === T.GREEN || t === T.FRINGE ? k * 0.6 : k, s: ROLL_SND[t] });
   }
   a.lastZ = b.z;
+}
+// the ball rolling along the ground, from how far it moved since the last frame (sound only)
+const ROLL_SND = { [T.GREEN]: 'green', [T.FRINGE]: 'fringe', [T.FAIR]: 'fair', [T.TEE]: 'fair', [T.ROUGH]: 'rough', [T.SAND]: 'sand' };
+function rollSound(b, dt) {
+  const a = anim, p = a.rb; a.rb = b;
+  if (!p || !(dt > 0)) return;
+  const v = b.z < 0.02 && p.z < 0.02 ? Math.sqrt((b.x - p.x) * (b.x - p.x) + (b.y - p.y) * (b.y - p.y)) / dt : 0;
+  AU.roll(v, ROLL_SND[FL.terrainAt(G.h, b.x, b.y)]);
 }
 let loopErr = 0;
 // Frame pacing. Menus and the flyover behind them run at 30 fps. Play runs at the screen's rate
@@ -1458,21 +1973,27 @@ function frame(now) {
     else if (intro && mode === 'play') {
       intro.t += dt / 3.2;
       view = flyView(G.h, easeInOut(Math.min(1, intro.t)) * 1.15);
-      if (intro.t >= 1) { intro = null; introEnd = now; startGlide(1100); banner = { text: 'HOLE ' + (G.idx + 1), sub: 'PAR ' + G.h.par + ' · ' + G.h.len + ' YDS', t: now, ms: 1400 }; }
+      if (intro.t >= 1) { intro = null; introEnd = now; startGlide(1100); banner = { text: 'HOLE ' + holeNo(G.idx), sub: holeSub(G.h), t: now, ms: 1400 }; }
       hud();
     }
     else if (anim) {
-      const f = anim.res.frames;
-      if (follow > 0) follow = Math.min(1.2, follow + dt * 3.2);
-      // frames are 1/60 s of physics; play them back by time so 120 Hz screens are not faster
-      anim.i += anim.speed * dt * 60;
-      const b = frameAt(anim);
-      if (!anim.putt && (anim.tick = (anim.tick || 0) + 1) % 2 === 0) { anim.trail.push([b.x, b.y, b.z]); if (anim.trail.length > 80) anim.trail.shift(); }
-      shotSounds(anim.putt ? b : frameAt({ res: anim.res, i: Math.floor(anim.i) }));
-      view = anim.putt ? anim.view : chaseView(anim, b, dt);
-      if (anim.i >= f.length / 3) {
-        if (!anim.ended) { anim.ended = true; if (anim.res.out === 'holed') AU.play('cup'); }
-        hold += dt; if (hold > (anim.res.out === 'holed' ? 1.1 : 0.9)) endAnim();
+      const f = anim.res.frames, sw = anim.sw;
+      sw.t += dt;
+      if (!sw.woosh && !anim.putt && sw.t >= sw.imp - 0.13) { sw.woosh = true; AU.play('whoosh', { p: anim.cue.p }); } // the club coming down
+      if (!sw.hit && sw.t >= sw.imp) { sw.hit = true; AU.play(anim.putt ? 'putt' : 'hit', anim.cue); buzz(anim.putt ? 15 : 35); }
+      if (!sw.hit) view = anim.view; // hold the address camera until the club meets the ball
+      else {
+        // frames are 1/60 s of physics; play them back by time so 120 Hz screens are not faster
+        anim.i += anim.speed * dt * 60;
+        const b = frameAt(anim);
+        if (!anim.putt && (anim.tick = (anim.tick || 0) + 1) % 2 === 0) { anim.trail.push([b.x, b.y, b.z]); if (anim.trail.length > 80) anim.trail.shift(); }
+        shotSounds(anim.putt ? b : frameAt({ res: anim.res, i: Math.floor(anim.i) }));
+        rollSound(b, dt);
+        view = anim.putt ? anim.view : chaseView(anim, b, dt);
+        if (anim.i >= f.length / 3) {
+          if (!anim.ended) { anim.ended = true; AU.roll(0); if (anim.res.out === 'holed') AU.play('cup'); }
+          hold += dt; if (hold > (anim.res.out === 'holed' ? 1.1 : 0.9)) endAnim();
+        }
       }
     } else if (mode === 'play') {
       const target = addressView(G.st.x, G.st.y, aim, club === PUTTER);
@@ -1493,7 +2014,7 @@ const primary = e => e.button === undefined || e.button === 0;
 $('swing').addEventListener('pointerdown', e => { if (!primary(e)) return; e.preventDefault(); swingClick(); });
 mv.addEventListener('pointerdown', e => { if (!primary(e)) return; e.preventDefault(); swingClick(); });
 const canControl = () => mode === 'play' && !paused && meter.phase === 'idle';
-const clubStep = d => { if (!canControl()) return; const was = club; club = Math.max(0, Math.min(PUTTER, club + d)); if (club === 0 && G.st.lie !== T.TEE) club = 1; if (club !== was) AU.play('blip'); pickPuttRange(); hudKey = ''; hud(); drawMeter(); };
+const clubStep = d => { if (!canControl()) return; const was = club; club = Math.max(0, Math.min(PUTTER, club + d)); if (club === 0 && G.st.lie !== T.TEE) club = 1; if (club !== was) AU.play('blip'); pickPuttRange(); hudKey = ''; hud(); drawMeter(); drawSpin(); };
 $('c-prev').addEventListener('click', () => clubStep(-1));
 $('c-next').addEventListener('click', () => clubStep(1));
 let aimHold = null;
@@ -1538,6 +2059,11 @@ addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight') { e.preventDefault(); aimStep(e.shiftKey ? 1 : 3); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); clubStep(-1); }
   else if (e.key === 'ArrowDown') { e.preventDefault(); clubStep(1); }
+  else if (/^[wasdxWASDX]$/.test(e.key)) {
+    const k = e.key.toLowerCase();
+    if (k === 'x') setStrike(0, 0);
+    else setStrike(strike.x + (k === 'a' ? -1 : k === 'd' ? 1 : 0), strike.y + (k === 'w' ? 1 : k === 's' ? -1 : 0));
+  }
 });
 $('h-menu').addEventListener('click', () => {
   AU.unlock();
@@ -1562,8 +2088,15 @@ document.addEventListener('visibilitychange', () => {
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => AU.unlock(), { once: true, capture: true });
 
 cx.imageSmoothingEnabled = false;
-titleScreen();
-netInit();
+{
+  const q = new URLSearchParams(location.search), cid = q.get('course') || q.get('play');
+  if (cid && FL.COURSES[cid]) {
+    const hn = Number(q.get('hole')) || 0;
+    save.seenHelp = true; persist(); courseSel = cid;
+    if (hn) startCourse(cid, hn - 1, 1); else startCourse(cid, 0, FL.COURSES[cid].holes.length);
+  } else titleScreen();
+}
+netInit().then(syncPro);
 requestAnimationFrame(loop);
-window.__FLD = { get perf() { return { renders, autoSaver, slowAvg: +slowAvg.toFixed(2) }; }, get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; }, hint: () => (mode === "play" && G ? suggestedMeter() : null) };
+window.__FLD = { get anim() { return anim; }, get perf() { return { renders, autoSaver, slowAvg: +slowAvg.toFixed(2) }; }, get intro() { return !!intro; }, get G() { return G; }, get mode() { return mode; }, get aim() { return aim; }, get club() { return club; }, get putt() { return putt; }, get meter() { return meter; }, takeShot: (p, e) => takeShot(p, e), get paused() { return paused; }, get screen() { return screen; }, get banner() { return banner; }, setAim: a => { aim = a; }, setClub: c => { club = c; }, hint: () => (mode === "play" && G ? suggestedMeter() : null) };
 }

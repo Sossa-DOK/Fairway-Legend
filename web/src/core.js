@@ -4,8 +4,10 @@
 // browsers and engines. Trig comes from SIN, a table built with plain arithmetic.
 // The same file can run in Node on a server to re-check a round's replay.
 
-const PHYS_VERSION = 'web-4'; // web-2: putter power in tenths of a percent. web-3: two holes a day (hole layouts changed).
+const PHYS_VERSION = 'web-5'; // web-2: putter power in tenths of a percent. web-3: two holes a day (hole layouts changed).
 // web-4: driver calibrated off the tee, wind strength per club, best candidate kept when no re-roll passes
+// web-5: real penalties for a mistimed snap and for overpowering past 100%; striking point (sx, sy) for
+// draw/fade and topspin/backspin. Hole layouts and bot fields are unchanged from web-4 (bots swing the web-4 way).
 const LAUNCH_UTC = Date.UTC(2026, 11, 15); // hole #1 = 15 Dec 2026 (each player's local date)
 const MAX_STROKES = 10;
 
@@ -77,24 +79,48 @@ const DT = 1 / 60, G = 10.7, DRAG = 0.16, WIND_K = 0.075;
 const CUP_R = 0.16, CUP_V = 2.3;
 
 // ---------- one shot ----------
-// shot = { c: club index, a: aim (0..1023), p: power % (0..110; putter 0..1100 in tenths), e: accuracy error (-100..100, + = slice right) }
-function simShot(h, from, lie, shot, rec) {
+// shot = { c: club index, a: aim (0..1023), p: power % (0..110; putter 0..1100 in tenths),
+//          e: timing error at the snap (-100..100, - = early: hook left, + = late: slice right),
+//          sx: striking point across the ball (-3..3, - = draw: curves left, + = fade: curves right),
+//          sy: striking point up the ball (-3..3, - = under the ball: backspin, + = over it: topspin) }
+// sx and sy may be left out (0). The putter ignores e, sx and sy.
+const SPIN_MAX = 3, OVER_HOOK = 2.5, OVER_SPREAD = 0.12, MISS_CURVE = 2.4, MISS_LOSS = 0.12;
+const SHAPE_CURVE = 1.5, SHAPE_START = 7, SPIN_LOFT = 0.03, SPIN_COST = 0.01;
+// the error that actually reaches the ball: going past 100% pulls the ball left (hook) and multiplies any
+// timing miss, so an overpowered swing is never free. Capped at 200 (a 110% swing snapped very late).
+function strikeError(shot) {
+  const over = shot.p > 100 ? shot.p - 100 : 0;
+  const ef = shot.e * (1 + over * OVER_SPREAD) - over * OVER_HOOK;
+  return ef < -200 ? -200 : ef > 200 ? 200 : ef;
+}
+function simShot(h, from, lie, shot, rec, legacy) {
   const club = CLUBS[shot.c];
   const putt = shot.c === PUTTER;
-  let e = shot.e; if (!putt && shot.p > 100) e = e * 1.5;
-  let a = shot.a + Math.round(e * 0.04);
+  const hs = putt ? 0 : (shot.sx || 0), vs = putt ? 0 : (shot.sy || 0); // striking point
+  let e, curve, a, loss = 1;
+  if (legacy) { // web-4 swing: only the bot field uses this, so hole layouts and fields stay as they were
+    e = shot.e; if (!putt && shot.p > 100) e = e * 1.5;
+    a = shot.a + Math.round(e * 0.04);
+    curve = club.curve * e / 100;
+  } else {
+    e = putt ? 0 : strikeError(shot);
+    // a draw starts right of the aim and curves back left; a fade the other way
+    a = shot.a + Math.round(e * 0.04 - hs * SHAPE_START * club.curve * 10);
+    curve = club.curve * (e * MISS_CURVE / 100 + hs * SHAPE_CURVE / SPIN_MAX);
+    loss = 1 - (e < 0 ? -e : e) / 100 * MISS_LOSS - (vs < 0 ? -vs : vs) * SPIN_COST; // a mishit comes off the face slower
+  }
   let power = putt ? Math.sqrt(shot.p / 1000) : shot.p / 100 * LIE_POWER[lie];
   if (!putt && shot.c === 7 && lie === T.SAND) power = shot.p / 100 * 0.9; // sand wedge loves bunkers
   if (shot.c === 0 && lie !== T.TEE) power *= 0.9;
-  const V = club.v * power;
+  const V = club.v * power * loss;
   let x = from.x, y = from.y, z = 0, vx, vy, vz;
   let flying = !putt;
   if (putt) { vx = V * isin(a); vy = -V * icos(a); vz = 0; }
   else {
-    const vh = V * icos(club.loft); vz = V * isin(club.loft);
+    const loft = Math.round(club.loft * (1 - vs * SPIN_LOFT)); // topspin flies lower, backspin higher
+    const vh = V * icos(loft); vz = V * isin(loft);
     vx = vh * isin(a); vy = -vh * icos(a);
   }
-  const curve = club.curve * e / 100;
   const wk = WIND_K * club.wind, wx = h.wind.x * h.wind.mph * wk, wy = h.wind.y * h.wind.mph * wk;
   const frames = rec ? [] : null;
   let firstBounce = true, carry = -1, steps = 0, out = null;
@@ -118,7 +144,16 @@ function simShot(h, from, lie, shot, rec) {
         z = 0;
         if (carry < 0) { const dx = x - sx, dy = y - sy; carry = Math.sqrt(dx * dx + dy * dy); }
         if (t === T.WATER) { out = 'water'; break; }
-        let k = BOUNCE_K[t]; if (firstBounce) k = k * club.bite + (1 - club.bite) * k * 0.35;
+        let k = BOUNCE_K[t];
+        if (firstBounce) {
+          k = k * club.bite + (1 - club.bite) * k * 0.35;
+          // spin acts on the first bounce: topspin skips on, backspin checks up and, on a green, can draw back
+          if (vs !== 0) {
+            const soft = t === T.GREEN || t === T.FRINGE;
+            k = k * (1 + vs * (soft ? 0.45 : 0.25));
+            if (k > 0.92) k = 0.92;
+          }
+        }
         firstBounce = false;
         vz = -vz * BOUNCE_E[t]; vx *= k; vy *= k;
         if (vz < 1.6) { vz = 0; flying = false; }
@@ -163,7 +198,7 @@ function cupCheck(h, x0, y0, x1, y1, speed) {
 function flatSim(club, p, lieT) {
   const g = new Proxy({}, { get: () => lieT });
   const h = { W: 4000, H: 4000, grid: g, wind: { x: 0, y: 0, mph: 0 }, slope: { x: 0, y: 0 }, pin: { x: -99, y: -99 } };
-  return simShot(h, { x: 2000, y: 3900 }, club === 0 ? T.TEE : T.FAIR, { c: club, a: 0, p, e: 0 }, false);
+  return simShot(h, { x: 2000, y: 3900 }, club === 0 ? T.TEE : T.FAIR, { c: club, a: 0, p, e: 0 }, false, true);
 }
 (function () {
   for (let c = 0; c < PUTTER; c++) {
@@ -285,11 +320,156 @@ function genCandidate(n, suffix, slot) {
   return { n, slot, seedStr, par, len, W, H, grid, tee: { x: teeX, y: teeY }, pin, green: { x: gx, y: gy, rx: grx, ry: gry }, slope, wind, centerX, greenY, teeY, day, diff };
 }
 
+// ---------- hand-built holes (courses and the hole editor) ----------
+// A hole spec is plain JSON, in yards: x to the right, y down the screen, the green near the top.
+// { id, name, par, size: [W, H], base: 'trees', tee: [x, y], pin: [x, y],
+//   wind: [toward degrees (0 = up the screen, 90 = right), mph], slope: [breaks toward degrees, 0..1],
+//   route: [[x, y, fairway half-width, rough half-width], ...]  tee to green centre, y always going up the screen,
+//   greens: [[x, y, rx, ry, rotate degrees], ...]  one ellipse or several joined (kidney, L shapes),
+//   shapes: [{ t: 'sand', e: [x, y, rx, ry, rot] } | { t, p: [[x, y], ...] } | { t, l: [[x, y, half-width], ...] }, ...] }
+// shape t is one of trees rough fair green fringe sand water tee ob; wob = how ragged the edge is (yards).
+// Shapes are painted in order and never cover the green or the tee unless over: true (a green shape always can).
+// Painting uses the same plain arithmetic as the rest of this file, so a spec always gives the same grid.
+const TNAME = { trees: T.TREES, rough: T.ROUGH, fair: T.FAIR, green: T.GREEN, sand: T.SAND, water: T.WATER, tee: T.TEE, fringe: T.FRINGE, ob: T.OB };
+const WOB = { trees: 3, rough: 3.5, fair: 1.6, green: 0, fringe: 0.6, sand: 0.9, water: 1.6, tee: 0, ob: 0 };
+const degA = d => Math.round(d * 1024 / 360);
+function hash2(ix, iy, s) {
+  let k = Math.imul(ix | 0, 374761393) ^ Math.imul(iy | 0, 668265263) ^ Math.imul(s | 0, 1442695041);
+  k = Math.imul(k ^ (k >>> 13), 1274126177); k ^= k >>> 16;
+  return (k & 1023) / 511.5 - 1;
+}
+function vnoise(x, y, s) { // smooth noise, -1..1, features about 7 yards across
+  const fx = x / 7, fy = y / 7, ix = Math.floor(fx), iy = Math.floor(fy), u = sm(fx - ix), v = sm(fy - iy);
+  const a = hash2(ix, iy, s), b = hash2(ix + 1, iy, s), c = hash2(ix, iy + 1, s), d = hash2(ix + 1, iy + 1, s);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+// signed distance (yards, negative inside) from a point to a shape, plus its bounding box
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+  let t = L > 0 ? ((px - ax) * dx + (py - ay) * dy) / L : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const qx = ax + dx * t - px, qy = ay + dy * t - py;
+  return { d: Math.sqrt(qx * qx + qy * qy), t };
+}
+function shapeSD(sh) {
+  if (sh.e) {
+    const [cx, cy, rx, ry, rot] = sh.e, a = degA(rot || 0), c = icos(a), s = isin(a), m = rx < ry ? rx : ry, R = rx > ry ? rx : ry;
+    return { box: [cx - R, cy - R, cx + R, cy + R], f: (x, y) => { const dx = x - cx, dy = y - cy, lx = (dx * c + dy * s) / rx, ly = (-dx * s + dy * c) / ry; return (Math.sqrt(lx * lx + ly * ly) - 1) * m; } };
+  }
+  if (sh.p) {
+    const P = sh.p; let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const q of P) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
+    return { box: [x0, y0, x1, y1], f: (x, y) => {
+      let inside = false, best = 1e9;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+        const [xi, yi] = P[i], [xj, yj] = P[j];
+        if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+        const d = segDist(x, y, xj, yj, xi, yi).d; if (d < best) best = d;
+      }
+      return inside ? -best : best;
+    } };
+  }
+  const Lp = sh.l; let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const q of Lp) { const w = q[2] || 0; if (q[0] - w < x0) x0 = q[0] - w; if (q[0] + w > x1) x1 = q[0] + w; if (q[1] - w < y0) y0 = q[1] - w; if (q[1] + w > y1) y1 = q[1] + w; }
+  return { box: [x0, y0, x1, y1], f: (x, y) => {
+    let best = 1e9;
+    for (let i = 1; i < Lp.length; i++) {
+      const a = Lp[i - 1], b = Lp[i];
+      if (!(a[2] > 0 && b[2] > 0)) continue; // a half-width of 0 leaves a gap (no fairway off the tee, say)
+      const r = segDist(x, y, a[0], a[1], b[0], b[1]), d = r.d - (a[2] + (b[2] - a[2]) * r.t);
+      if (d < best) best = d;
+    }
+    if (Lp.length === 1) { const dx = x - Lp[0][0], dy = y - Lp[0][1]; best = Math.sqrt(dx * dx + dy * dy) - (Lp[0][2] || 0); }
+    return best;
+  } };
+}
+function paintShape(grid, W, H, sh, t, seed, protect, grow) {
+  const S = shapeSD(sh), wob = sh.wob != null ? sh.wob : 0, g = grow || 0, pad = wob + g + 2;
+  const xa = Math.max(0, Math.floor(S.box[0] - pad)), xb = Math.min(W - 1, Math.ceil(S.box[2] + pad));
+  const ya = Math.max(0, Math.floor(S.box[1] - pad)), yb = Math.min(H - 1, Math.ceil(S.box[3] + pad));
+  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+    const px = x + 0.5, py = y + 0.5;
+    let d = S.f(px, py) - g; if (wob) d += wob * vnoise(px, py, seed);
+    if (d <= 0) { const i = y * W + x; if (!protect || protect.indexOf(grid[i]) < 0) grid[i] = t; }
+  }
+}
+function buildHole(spec, key) {
+  const W = spec.size[0], H = spec.size[1], grid = new Uint8Array(W * H);
+  grid.fill(TNAME[spec.base || 'trees']);
+  const seed = hashStr(spec.id || spec.name || 'hole');
+  const route = spec.route && spec.route.length ? spec.route : [[spec.tee[0], spec.tee[1], 0, 20], [spec.pin[0], spec.pin[1], 0, 20]];
+  // the corridor: rough, then fairway, along the route
+  paintShape(grid, W, H, { l: route.map(q => [q[0], q[1], q[3]]), wob: spec.roughWob != null ? spec.roughWob : WOB.rough }, T.ROUGH, seed + 1);
+  paintShape(grid, W, H, { l: route.map(q => [q[0], q[1], q[2]]), wob: spec.fairWob != null ? spec.fairWob : WOB.fair }, T.FAIR, seed + 2);
+  // green and fringe
+  const greens = spec.greens && spec.greens.length ? spec.greens : [[spec.pin[0], spec.pin[1], 12, 10, 0]];
+  const fr = spec.fringe != null ? spec.fringe : 2.2;
+  for (let i = 0; i < greens.length; i++) paintShape(grid, W, H, { e: greens[i], wob: WOB.fringe }, T.FRINGE, seed + 3, null, fr);
+  for (let i = 0; i < greens.length; i++) paintShape(grid, W, H, { e: greens[i] }, T.GREEN, seed + 4);
+  // features, in order
+  const shapes = spec.shapes || [];
+  for (let i = 0; i < shapes.length; i++) {
+    const sh = shapes[i], t = TNAME[sh.t]; if (t == null) continue;
+    const s2 = Object.assign({ wob: WOB[sh.t] }, sh);
+    paintShape(grid, W, H, s2, t, seed + 10 + i, sh.over || t === T.GREEN ? null : [T.GREEN, T.TEE]);
+  }
+  // tee box
+  const tx = spec.tee[0], ty = spec.tee[1];
+  for (let y = Math.floor(ty - 3); y <= Math.floor(ty + 3); y++) for (let x = Math.floor(tx - 4); x <= Math.floor(tx + 4); x++) if (x >= 0 && y >= 0 && x < W && y < H) grid[y * W + x] = T.TEE;
+  // the green's bounding ellipse (for the slope grid and cameras)
+  let gx0 = 1e9, gy0 = 1e9, gx1 = -1e9, gy1 = -1e9;
+  for (const e of greens) { const R = e[2] > e[3] ? e[2] : e[3]; if (e[0] - R < gx0) gx0 = e[0] - R; if (e[0] + R > gx1) gx1 = e[0] + R; if (e[1] - R < gy0) gy0 = e[1] - R; if (e[1] + R > gy1) gy1 = e[1] + R; }
+  const green = { x: (gx0 + gx1) / 2, y: (gy0 + gy1) / 2, rx: (gx1 - gx0) / 2, ry: (gy1 - gy0) / 2 };
+  // centre line by height, used by the bot, the aim helper and the flyover (route y must go up the screen)
+  const pts = [[tx, ty]].concat(route.slice(1).map(q => [q[0], q[1]]));
+  const centerX = y => {
+    if (y >= pts[0][1]) return pts[0][0];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if (y >= b[1]) return b[1] === a[1] ? b[0] : a[0] + (b[0] - a[0]) * (a[1] - y) / (a[1] - b[1]);
+    }
+    return pts[pts.length - 1][0];
+  };
+  let len = 0;
+  const pl = pts.concat([[spec.pin[0], spec.pin[1]]]);
+  for (let i = 1; i < pl.length; i++) { const dx = pl[i][0] - pl[i - 1][0], dy = pl[i][1] - pl[i - 1][1]; len += Math.sqrt(dx * dx + dy * dy); }
+  const wd = spec.wind || [0, 0], wdir = ((Math.round(wd[0] / 22.5) % 16) + 16) % 16, mph = Math.round(wd[1] || 0);
+  const sl = spec.slope || [0, 0.3], sa = wrapA(degA(sl[0])), smag = sl[1];
+  return {
+    n: key || ('x:' + (spec.id || 'hole')), slot: 1, spec, name: spec.name || '', par: spec.par, len: Math.round(len), W, H, grid,
+    tee: { x: tx, y: ty }, pin: { x: spec.pin[0], y: spec.pin[1] }, green,
+    slope: { x: smag * isin(sa), y: -smag * icos(sa), a: sa, mag: smag },
+    wind: { dir: wdir, mph, x: isin(wdir * 64), y: -icos(wdir * 64) },
+    centerX, greenY: pts[pts.length - 1][1], teeY: ty, day: 0, diff: 0.5,
+  };
+}
+// sanity checks for a spec: problems a player would notice (returns a list of plain-English warnings)
+function checkHole(h) {
+  const out = [], s = h.spec;
+  if (terrainAt(h, h.pin.x, h.pin.y) !== T.GREEN) out.push('The pin is not on the green.');
+  const r = s.route || [];
+  for (let i = 1; i < r.length; i++) if (r[i][1] >= r[i - 1][1]) out.push('Route point ' + (i + 1) + ' is not further up the screen than point ' + i + '.');
+  if (r.length && (Math.abs(r[0][0] - h.tee.x) > 6 || Math.abs(r[0][1] - h.tee.y) > 6)) out.push('The route should start at the tee.');
+  if (h.tee.y > h.H - 6 || h.tee.y < 6 || h.tee.x < 6 || h.tee.x > h.W - 6) out.push('The tee is too close to the edge of the map.');
+  if ([3, 4, 5, 6].indexOf(h.par) < 0) out.push('Par should be 3, 4, 5 or 6.');
+  return out;
+}
+// courses: { id, name, holes: [spec, ...] }. Course holes are named 'c:<course id>:<index from 0>'.
+const COURSES = {};
+function addCourse(c) { COURSES[c.id] = c; for (const k in HOLE_CACHE) if (k.indexOf('c:' + c.id + ':') === 0) delete HOLE_CACHE[k]; return c; }
+const courseKey = (id, i) => 'c:' + id + ':' + i;
+function courseHole(key) {
+  const m = /^c:(.+):(\d+)$/.exec(key), c = m && COURSES[m[1]], spec = c && c.holes[Number(m[2])];
+  if (!spec) throw new Error('No such course hole: ' + key);
+  return buildHole(spec, key);
+}
+
 // ---------- round state + replay ----------
 function newRound(h) { return { x: h.tee.x, y: h.tee.y, lie: T.TEE, strokes: 0, pen: 0, shots: [], ends: [], done: false, holed: false, holedDist: 0 }; }
-function applyShot(h, st, shot, rec) {
-  const res = simShot(h, { x: st.x, y: st.y }, st.lie, shot, rec);
-  st.shots.push({ c: shot.c, a: shot.a, p: shot.p, e: shot.e });
+function applyShot(h, st, shot, rec, legacy) {
+  const res = simShot(h, { x: st.x, y: st.y }, st.lie, shot, rec, legacy);
+  const s = { c: shot.c, a: shot.a, p: shot.p, e: shot.e };
+  if (shot.sx) s.sx = shot.sx; if (shot.sy) s.sy = shot.sy; // left out when 0, so replays stay short
+  st.shots.push(s);
   st.strokes += 1;
   if (res.out === 'water') {
     st.strokes += 1; st.pen += 1;
@@ -341,7 +521,7 @@ function botRounds(h, count, seed) {
   const r = rng(seed), scores = [];
   for (let i = 0; i < count; i++) {
     const st = newRound(h);
-    while (!st.done) applyShot(h, st, botShot(h, st, r), false);
+    while (!st.done) applyShot(h, st, botShot(h, st, r), false, true);
     scores.push(st.holed ? st.strokes : MAX_STROKES + 1);
   }
   return scores;
@@ -352,6 +532,7 @@ function getHole(n, slot) {
   slot = slot || 1;
   const key = n + '.' + slot;
   if (HOLE_CACHE[key]) return HOLE_CACHE[key];
+  if (typeof n === 'string') return (HOLE_CACHE[key] = courseHole(n)); // a hand-built course hole
   let h = null, best = null, bestMiss = 1e9;
   for (let s = 0; s < 8; s++) {
     const c = genCandidate(n, s, slot);
@@ -369,5 +550,6 @@ function getHole(n, slot) {
   return h;
 }
 
-const FL = { PHYS_VERSION, T, LIE_NAME, CLUBS, PUTTER, CARRY, TOTAL, PUTT, MAX_STROKES, isin, icos, iatan2, wrapA, hashStr, rng, terrainAt, simShot, applyShot, newRound, replayRound, getHole, genCandidate, botRounds, holeNumberFor, dateForHole, weekdayOf, DAY_NAMES, powerFor };
+const FL = { PHYS_VERSION, T, LIE_NAME, CLUBS, PUTTER, CARRY, TOTAL, PUTT, MAX_STROKES, SPIN_MAX, strikeError, isin, icos, iatan2, wrapA, hashStr, rng, terrainAt, simShot, applyShot, newRound, replayRound, getHole, genCandidate, botRounds, holeNumberFor, dateForHole, weekdayOf, DAY_NAMES, powerFor,
+  buildHole, checkHole, addCourse, courseKey, COURSES, TNAME, shapeSD };
 if (typeof module !== 'undefined') module.exports = FL;

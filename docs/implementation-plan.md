@@ -1,17 +1,20 @@
 # Fairway Legend implementation plan
 
-As of 16 Dec 2026. The live, editable copy is the [Claude doc](https://claude.ai/artifact/5yG76e7FLW7YNVWmHWYqeQ); this file is a snapshot.
+> **Schedule change, 21 Dec 2026:** Dan moved the launch and first player test to **11 February 2027**. Everything before it (hole bank, server, web wired to the server, a short closed beta) fits in the weeks up to that date; the steps below are re-dated to match. CrazyGames was dropped on 16 Dec 2026 in favour of self-hosting.
+
+As of 21 Dec 2026. The live, editable copy is the [Claude doc](https://claude.ai/artifact/5yG76e7FLW7YNVWmHWYqeQ); this file is a snapshot.
 
 ## Summary
 
-Launch Fairway Legend Daily on your own website (target: a closed beta in January 2027, public in February), then bring the full game with a Daily mode to Steam (target: late 2027). CrazyGames is dropped. The game, the leaderboard server and the replay check are built; what's left is accounts, a domain and a host, payments, and the Steam port.
+Launch Fairway Legend Daily on your own website (target: **11 February 2027**, after a short closed beta), then bring the full game with a Daily mode to Steam (target: late 2027). CrazyGames is dropped. The game, the leaderboard server, the replay check and player accounts are built; what's left is a domain and a host, payments, and the Steam port.
 
 **Where it stands (16 Dec 2026).**
 
-- The web game is in `web/` and deploys to GitHub Pages on every push to `main`. Physics are `web-5`, with swing penalties, draw, fade and spin. There are six selectable golfers and a Pro character creator.
-- The server in `server/` is built and tested (17 tests): tickets, one ranked attempt a day, the replay check using the game's own `core.js`, daily and weekly boards (+5 for a missed day), Back 18 challenge codes, Pro rules (Back 18 and 12 extra hours). It is not deployed anywhere yet.
+- The web game is in `web/` and deploys to GitHub Pages on every push to `main`. Physics are `web-5` (deterministic: only `+ - * /` and `sqrt` on doubles, trig from a table, a seeded integer RNG), with swing penalties, draw, fade and spin. There are six selectable golfers, a Pro character creator, and a hand-built 18-hole course (Tidewater Links) with a hole editor.
+- The server in `server/` is built and tested (32 tests): tickets, one ranked attempt a day, the replay check using the game's own `core.js`, daily and weekly boards (+5 for a missed day), Back 18 challenge codes, Pro rules (Back 18 and 12 extra hours), player accounts. It is not deployed anywhere yet.
 - The game already talks to the server when a server URL is set; otherwise it plays offline with the bot score spread.
-- Player accounts and login are built and in review ([PR 15](https://github.com/Sossa-DOK/Fairway-Legend/pull/15)); its setup list is in `server/README.md` under What you need to set up.
+- Player accounts and login are built and merged ([PR 15](https://github.com/Sossa-DOK/Fairway-Legend/pull/15)); its setup list is in `server/README.md` under What you need to set up.
+- The Godot prototype (fortnightly challenges, multiplayer design) is not in the repo.
 
 **Order of work.** Accounts, then put it on your domain (the Get it going list below), a closed beta, payments, public launch, then Steam and multiplayer.
 
@@ -37,10 +40,10 @@ Launch Fairway Legend Daily on your own website (target: a closed beta in Januar
 
 Ten phases, each made of steps you can finish in an evening or a weekend. A phase ends at a gate: a check you run before moving on. Weekend counts are rough hobby-pace guesses.
 
-1. **Server MVP (done, 16 Dec 2026).** Tickets, replay check, daily and weekly boards, Back 18 codes, Pro rules, 17 tests. The game calls it when a server URL is set.
-2. **Accounts and login (built, in review, Dec 2026).** Optional email login that links a device's player to an account, so streaks and Pro follow a person. See Accounts and login.
+1. **Server MVP (done, 16 Dec 2026).** Tickets, replay check, daily and weekly boards, Back 18 codes, Pro rules. The game calls it when a server URL is set.
+2. **Accounts and login (done, Dec 2026).** Optional email login that links a device's player to an account, so streaks and Pro follow a person. See Accounts and login.
    - Gate: log in on a phone and a laptop and see the same streak on both.
-3. **Go live on your domain (1 weekend, Dec 2026–Jan 2027).** Follow Get it going: domain, GitHub Pages on the domain, server on Fly.io at `api.` your domain, backups, email.
+3. **Go live on your domain (1 weekend, late Dec 2026–early Jan 2027).** Follow Get it going: domain, GitHub Pages on the domain, server on Fly.io at `api.` your domain, backups, email.
    - [ ] Game build points at `https://api.<domain>` by default.
    - [ ] Server `CORS_ORIGINS` set to your domain only.
    - Gate: a ranked round played on your domain shows up on the board from another device.
@@ -49,16 +52,16 @@ Ten phases, each made of steps you can finish in an evening or a weekend. A phas
    - [ ] 20 recorded real rounds as golden replays, re-scored in CI.
    - [ ] CI runs `npm test` in `server/` on every PR.
    - Gate: a deliberate one-line physics change turns CI red.
-5. **Hole bank (1 weekend, Jan 2027).**
+5. **Hole bank (1 weekend, Jan 2027).** Hand-built holes now exist (course mode, hole editor): the bank can mix them with generated holes.
    - [ ] Script writes each day's holes to `holes/NNNN.json`; past days never regenerate.
    - [ ] Override file to swap a hole by hand.
    - Gate: changing the generator leaves every past day's file untouched.
-6. **Closed beta (2–3 weeks, Jan 2027).** Friends and family on the real domain, with `PRO_REQUIRED` off. Track day-2 and day-7 return.
+6. **Closed beta (2 weeks, late Jan to 10 Feb 2027).** Friends and family on the real domain, with `PRO_REQUIRED` off. Track day-2 and day-7 return.
    - Gate: day-7 return at or above the target you set before the beta (suggest 25%).
-7. **Pro payments (2 weekends, Feb 2027).** Paddle checkout and webhook. See Back 18 Pro payments.
-   - Gate: a sandbox purchase unlocks Pro on a second device after login; a refund removes it.
-8. **Public launch (Feb 2027).** Turn on `PRO_REQUIRED`, post in golf and web-game communities, watch the server for a week.
+7. **Public launch (11 Feb 2027).** Post in golf and web-game communities, watch the server for a week.
    - Gate: the server holds up through the first week with no lost rounds.
+8. **Pro payments (2 weekends, Feb–Mar 2027).** Paddle checkout and webhook, then turn on `PRO_REQUIRED`. See Back 18 Pro payments.
+   - Gate: a sandbox purchase unlocks Pro on a second device after login; a refund removes it.
 9. **Steam (6–8 weekends, Jun–Oct 2027).** Port `core.js` to GDScript, parity test, Daily mode in the Godot game, Steamworks, store page, Next Fest demo.
    - Gate: the Godot port re-scores all golden replays exactly, and a Steam player lands on the same board as web players.
 10. **Multiplayer (after Steam launch).** Async head-to-head first, then live rounds. See Multiplayer.
@@ -78,7 +81,7 @@ The server in `server/` is built. It hands out one ticket per player per day, re
 | Physics version | A round from a different `PHYS_VERSION` is refused; deploy server and game together |
 | Storage | One SQLite file through `node:sqlite`; no npm packages |
 
-**Accounts and login (built, in review as PR 15).** The guest player stays, so nobody has to sign up to play. Logging in with a magic link or 6-digit email code (15 minutes, sent through Resend) turns that guest into an account. A password and passkeys are options. If the email already has an account, the device signs in to it and the guest's rounds are not merged, so nobody can play a day on throwaway guests and keep the best. The account stores an IANA time zone that can change once every 7 days. There is a sessions table, account export and delete, and rate limits on login.
+**Accounts and login (built, merged in PR 15).** The guest player stays, so nobody has to sign up to play. Logging in with a magic link or 6-digit email code (15 minutes, sent through Resend) turns that guest into an account. A password and passkeys are options. If the email already has an account, the device signs in to it and the guest's rounds are not merged, so nobody can play a day on throwaway guests and keep the best. The account stores an IANA time zone that can change once every 7 days. There is a sessions table, account export and delete, and rate limits on login.
 
 **Pro as entitlements.** Pro is a set of entitlements: Back 18, extra time and the character creator. A signed payment webhook (`POST /v1/payments/webhook`, HMAC, one grant per event ID) grants it. `ADMIN_TOKEN` stays for manual grants.
 
