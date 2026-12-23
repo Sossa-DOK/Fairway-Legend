@@ -95,7 +95,7 @@ Sell Pro as a one-off unlock (suggest US$2.99), not a subscription. Pro gives th
 | Your website, fallback | Stripe Checkout. Lower fees, but you register for and file overseas VAT and GST yourself | Same webhook endpoint, a Stripe handler behind it | Only if Paddle turns you down |
 | Steam | Included in the paid game. Any in-game sale must go through the Steam wallet ([docs](https://partner.steamgames.com/doc/features/microtransactions)) | Check the Steam ticket and app ownership at login | Phase 9 |
 
-**Paddle or Stripe: still open.** The accounts server is ready for Stripe today: set `CHECKOUT_URL` to a Stripe Payment Link and it adds the player's account and email. Paddle needs a small handler written first, but it files the overseas VAT and GST for you. Stripe is fine for a beta. For sales worldwide, Paddle saves the tax paperwork.
+**Paddle, decided 23 Dec 2026.** The accounts server is ready for Stripe today: set `CHECKOUT_URL` to a Stripe Payment Link and it adds the player's account and email. Dan chose Paddle because it files the overseas VAT and GST. It needs a small Paddle handler behind the payment webhook and a checkout overlay in the game before payments go live. Stripe stays only as the fallback.
 
 **Buying needs an account.** The buy button asks the player to log in first, so Pro lands on an account rather than a browser that might be cleared.
 
